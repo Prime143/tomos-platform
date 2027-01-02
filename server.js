@@ -1786,24 +1786,23 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
       return res.status(404).json({ error: 'Not Found', message: 'Task not found.' });
     }
 
-    let finalScore = null;
-    let finalGrade = null;
-    let rubricStr = null;
+    let finalScore = task.score !== undefined ? task.score : null;
+    let finalGrade = task.grade !== undefined ? task.grade : null;
+    let rubricStr = task.rubric_breakdown !== undefined ? task.rubric_breakdown : null;
 
-    if (status === 'completed') {
-      if (score !== undefined && score !== null && !isNaN(parseInt(score, 10))) {
-        finalScore = Math.max(0, Math.min(100, parseInt(score, 10)));
-        if (finalScore >= 90) finalGrade = 'A+';
-        else if (finalScore >= 80) finalGrade = 'A';
-        else if (finalScore >= 70) finalGrade = 'B';
-        else if (finalScore >= 60) finalGrade = 'C';
-        else finalGrade = 'F';
-      }
-      if (rubric && typeof rubric === 'object') {
-        rubricStr = JSON.stringify(rubric);
-      } else if (typeof rubric === 'string') {
-        rubricStr = rubric;
-      }
+    const hasNumericScore = score !== undefined && score !== null && score !== '' && !isNaN(parseInt(score, 10));
+    if (hasNumericScore) {
+      finalScore = Math.max(0, Math.min(100, parseInt(score, 10)));
+      if (finalScore >= 90) finalGrade = 'A+';
+      else if (finalScore >= 80) finalGrade = 'A';
+      else if (finalScore >= 70) finalGrade = 'B';
+      else if (finalScore >= 60) finalGrade = 'C';
+      else finalGrade = 'F';
+    }
+    if (rubric && typeof rubric === 'object') {
+      rubricStr = JSON.stringify(rubric);
+    } else if (typeof rubric === 'string' && rubric.trim()) {
+      rubricStr = rubric;
     }
 
     await run(`
@@ -1814,31 +1813,38 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
           rubric_breakdown = ?, 
           review_feedback = ? 
       WHERE id = ?
-    `, [status, finalScore, finalGrade, rubricStr, feedback || null, taskId]);
+    `, [status, finalScore, finalGrade, rubricStr, feedback !== undefined ? feedback : (task.review_feedback || null), taskId]);
 
     await logAudit(task.assigned_to, 'TASK_REVIEW_DECISION', {
       taskId,
       status,
       score: finalScore,
       grade: finalGrade,
+      checkpointOnly: status === 'in_progress' && hasNumericScore,
       feedback: feedback || null
     });
 
     const isCompleted = status === 'completed';
+    const isCheckpointScore = !isCompleted && hasNumericScore;
 
     // In-app notification for candidate with evaluation scorecard
     if (task.assigned_to) {
       const gradeText = finalGrade ? ` · Grade: ${finalGrade} (${finalScore}/100)` : '';
+      const notifTitle = isCompleted
+        ? 'Deliverable Evaluated & Approved'
+        : (isCheckpointScore ? 'Sprint Milestone Evaluated' : 'Task Revision Requested');
       await createNotification(
         task.assigned_to,
-        isCompleted ? 'Deliverable Evaluated & Approved' : 'Task Revision Requested',
+        notifTitle,
         `Task "${task.title}" updated to ${status.toUpperCase()}${gradeText}. Remarks: ${feedback || 'No remarks provided.'}`,
-        isCompleted ? 'success' : 'warning'
+        (isCompleted || isCheckpointScore) ? 'success' : 'warning'
       );
     }
 
-    const alertTitle = isCompleted ? 'Task Review: Completed / Approved' : 'Task Review: Needs Revision';
-    const alertColor = isCompleted ? 'success' : 'danger';
+    const alertTitle = isCompleted
+      ? 'Task Review: Completed / Approved'
+      : (isCheckpointScore ? 'Task Milestone Checkpoint Scored' : 'Task Review: Needs Revision');
+    const alertColor = (isCompleted || isCheckpointScore) ? 'success' : 'danger';
 
     await sendAlert(
       alertTitle,
@@ -1874,7 +1880,7 @@ app.get('/api/candidate/scorecard', requireCandidate, async (req, res) => {
     const evaluatedTasks = await all(`
       SELECT id, title, description, deadline, status, score, grade, rubric_breakdown, review_feedback, created_at
       FROM tasks 
-      WHERE assigned_to = ? AND status = 'completed' AND score IS NOT NULL
+      WHERE assigned_to = ? AND score IS NOT NULL AND COALESCE(is_archived, 0) = 0
       ORDER BY id DESC
     `, [candidate.id]);
 
@@ -1885,7 +1891,7 @@ app.get('/api/candidate/scorecard', requireCandidate, async (req, res) => {
         SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END) AS submitted_tasks,
         ROUND(AVG(score), 1) AS avg_score
       FROM tasks 
-      WHERE assigned_to = ?
+      WHERE assigned_to = ? AND COALESCE(is_archived, 0) = 0
     `, [candidate.id]);
 
     const avgScore = stats.avg_score || 0;
@@ -1905,6 +1911,7 @@ app.get('/api/candidate/scorecard', requireCandidate, async (req, res) => {
       submitted_count: stats.submitted_tasks || 0,
       cumulative_score: avgScore,
       overall_grade: overallGrade,
+      evaluations: evaluatedTasks,
       evaluated_tasks: evaluatedTasks
     });
   } catch (err) {
@@ -3313,14 +3320,36 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
         ? Math.round((taskStats.on_time_count / taskStats.completed_count) * 100)
         : null;
 
+      const prPassPct = prStats.pr_total > 0
+        ? Math.round((prStats.pr_passed / prStats.pr_total) * 100)
+        : null;
+      const hasLiveOutput = prStats.pr_passed > 0 || checkpointsCount > 0;
+      const inProgCredit = hasLiveOutput ? 0.35 : 0.15;
+      const progressCredit = taskStats.completed_count + (0.65 * taskStats.submitted_count) + (inProgCredit * taskStats.in_progress_count);
+      const progressPct = taskStats.total_tasks > 0
+        ? Math.min(100, Math.round((progressCredit / taskStats.total_tasks) * 100))
+        : 0;
+
       let workScorePct = null;
       if (taskStats.total_tasks > 0) {
         if (accuracyPct !== null) {
-          const focusComponent = focusScore !== null ? focusScore : completionPct;
-          workScorePct = Math.round((0.50 * completionPct) + (0.35 * accuracyPct) + (0.15 * focusComponent));
+          // Dynamically blend all active verified engineering signals:
+          // Lead rubric accuracy (0.45), milestone/task progress (0.30), CI/PR pass rate (0.15), session focus (0.10)
+          let weightedSum = (0.45 * accuracyPct) + (0.30 * progressPct);
+          let weightTotal = 0.75;
+          if (prPassPct !== null) {
+            weightedSum += 0.15 * prPassPct;
+            weightTotal += 0.15;
+          }
+          if (focusScore !== null) {
+            weightedSum += 0.10 * focusScore;
+            weightTotal += 0.10;
+          }
+          workScorePct = Math.round(weightedSum / weightTotal);
+        } else if (prPassPct !== null) {
+          workScorePct = Math.min(100, Math.round((0.65 * progressPct) + (0.35 * prPassPct)));
         } else {
-          const credit = taskStats.completed_count + (0.5 * taskStats.submitted_count) + (0.15 * taskStats.in_progress_count);
-          workScorePct = Math.min(100, Math.round((credit / taskStats.total_tasks) * 100));
+          workScorePct = progressPct;
         }
       }
 

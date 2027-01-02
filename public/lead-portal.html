@@ -1908,8 +1908,8 @@
         <div class="form-group">
           <label class="form-label">Review Decision</label>
           <select id="reviewDecision" class="form-select" onchange="toggleReviewRubric()" required>
-            <option value="completed">✓ Approve & Mark Completed</option>
-            <option value="in_progress">↺ Request Revision (Return to In-Progress)</option>
+            <option value="in_progress">★ Score Milestone Checkpoint (Keep In-Progress)</option>
+            <option value="completed">✓ Approve &amp; Mark Completed (Final Sign-Off)</option>
           </select>
         </div>
 
@@ -2873,6 +2873,11 @@
                     Manage &#9662;
                   </button>
                   <div id="candMenu_${c.id}" class="dropdown-menu">
+                    ${c.active_task ? `
+                      <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openReviewModal(${c.active_task.id})">
+                        <span>Evaluate Current Task</span>
+                      </button>
+                    ` : ''}
                     <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openGovernanceModal(${c.id})">
                       <span>HR Governance Status</span>
                     </button>
@@ -4215,7 +4220,7 @@
         } catch (_) { }
       }
 
-      document.getElementById('reviewDecision').value = task.status === 'completed' ? 'completed' : 'completed';
+      document.getElementById('reviewDecision').value = (task.status === 'completed' || task.status === 'submitted') ? 'completed' : 'in_progress';
       document.getElementById('reviewScore').value = (task.score !== null && task.score !== undefined) ? task.score : '';
       document.getElementById('rubricSecurity').value = rubric ? (rubric.security ?? '') : '';
       document.getElementById('rubricQuality').value = rubric ? (rubric.quality ?? '') : '';
@@ -4225,20 +4230,20 @@
 
       const total = parseInt(task.score) || 0;
       let grade = 'Needs Revision';
-      if (total >= 95) grade = 'A+';
-      else if (total >= 85) grade = 'A';
-      else if (total >= 75) grade = 'B';
-      else if (total >= 65) grade = 'C';
+      if (total >= 90) grade = 'A+';
+      else if (total >= 80) grade = 'A';
+      else if (total >= 70) grade = 'B';
+      else if (total >= 60) grade = 'C';
       document.getElementById('reviewGradeDisplay').value = grade;
 
+      toggleReviewRubric();
       document.getElementById('reviewModal').classList.add('open');
     }
     function closeReviewModal() { document.getElementById('reviewModal').classList.remove('open'); }
 
     function toggleReviewRubric() {
-      const decision = document.getElementById('reviewDecision').value;
       const rubricSec = document.getElementById('rubricSection');
-      if (rubricSec) rubricSec.style.display = decision === 'in_progress' ? 'none' : 'block';
+      if (rubricSec) rubricSec.style.display = 'block';
     }
 
     function autoSumScore() {
@@ -4250,10 +4255,10 @@
       document.getElementById('reviewScore').value = total;
 
       let grade = 'Needs Revision';
-      if (total >= 95) grade = 'A+';
-      else if (total >= 85) grade = 'A';
-      else if (total >= 75) grade = 'B';
-      else if (total >= 65) grade = 'C';
+      if (total >= 90) grade = 'A+';
+      else if (total >= 80) grade = 'A';
+      else if (total >= 70) grade = 'B';
+      else if (total >= 60) grade = 'C';
       document.getElementById('reviewGradeDisplay').value = grade;
     }
 

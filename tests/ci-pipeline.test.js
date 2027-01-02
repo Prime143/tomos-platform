@@ -467,7 +467,8 @@ async function runTestSuite() {
           TURSO_AUTH_TOKEN: '',
           TURSO_BACKUP_DATABASE_URL: '',
           TURSO_BACKUP_AUTH_TOKEN: '',
-          YOUTUBE_SYNC_DISABLED: '1'
+          YOUTUBE_SYNC_DISABLED: '1',
+          ADMIN_API_KEY: 'tomos_probe_admin_key_2027'
         },
         stdio: 'pipe'
       });
@@ -702,6 +703,43 @@ async function runTestSuite() {
           const dummyRows = await db.all("SELECT * FROM pipeline_telemetry WHERE pr_title = 'GitHub CI Telemetry Event'");
           assert.strictEqual(dummyRows.length, 0);
 
+          // 6. Verify Milestone Checkpoint Scoring while keeping 10-day task in_progress
+          const cpReviewRes = await fetch(base + '/api/tasks/' + taskRow.id + '/review', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-admin-key': process.env.ADMIN_API_KEY
+            },
+            body: JSON.stringify({
+              status: 'in_progress',
+              score: 92,
+              rubric: { security: 23, quality: 24, arch: 23, time: 22 },
+              feedback: 'Day 2 milestone verified cleanly.'
+            })
+          });
+          assert.strictEqual(cpReviewRes.status, 200);
+          const cpReviewJson = await cpReviewRes.json();
+          assert.strictEqual(cpReviewJson.task.status, 'in_progress');
+          assert.strictEqual(cpReviewJson.task.score, 92);
+          assert.strictEqual(cpReviewJson.task.grade, 'A+');
+
+          const scRes = await fetch(base + '/api/candidate/scorecard', {
+            headers: { 'Authorization': 'Bearer ' + kaif.access_token }
+          });
+          assert.strictEqual(scRes.status, 200);
+          const scJson = await scRes.json();
+          assert.strictEqual(scJson.cumulative_score, 92);
+          assert.strictEqual(scJson.overall_grade, 'A+');
+          assert.strictEqual(scJson.evaluations.length, 1);
+
+          const cohortRes = await fetch(base + '/api/governance/cohort', {
+            headers: { 'x-admin-key': process.env.ADMIN_API_KEY }
+          });
+          assert.strictEqual(cohortRes.status, 200);
+          const cohortJson = await cohortRes.json();
+          const kaifCard = cohortJson.candidates.find((c) => c.id === kaif.id);
+          assert(kaifCard && kaifCard.evaluation.accuracy_pct === 92 && kaifCard.evaluation.work_score_pct >= 50);
+
           // 5. Verify YouTube RSS Atom Auto-Sync & DB Persistence (/api/public/videos)
           const { parseYoutubeAtomFeed, persistSyncedVideos } = require('./services/youtube-sync');
           const sampleAtomXml = [
@@ -768,7 +806,8 @@ async function runTestSuite() {
           TURSO_AUTH_TOKEN: '',
           TURSO_BACKUP_DATABASE_URL: '',
           TURSO_BACKUP_AUTH_TOKEN: '',
-          YOUTUBE_SYNC_DISABLED: '1'
+          YOUTUBE_SYNC_DISABLED: '1',
+          ADMIN_API_KEY: 'tomos_probe_admin_key_2027'
         },
         stdio: 'pipe'
       });
