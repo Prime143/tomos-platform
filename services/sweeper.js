@@ -6,8 +6,9 @@
  * 2. Task Deadline Expiration Sweeper (Transitions overdue tasks and alerts leads)
  */
 
-const { run, all, logAudit, createNotification } = require('../database');
+const { run, all, get, logAudit, createNotification } = require('../database');
 const { sendAlert } = require('../notifier');
+const { checkAndAlertDailyShortfalls } = require('./evaluation');
 
 const SWEEP_INTERVAL_MS = 30 * 1000; // 30 seconds
 const HEARTBEAT_TIMEOUT_SECONDS = 180; // 3m offline threshold when NOT clocked into a deliverable
@@ -144,6 +145,7 @@ async function runTaskSweep() {
 async function runGovernanceSweep() {
   await runSessionSweep();
   await runTaskSweep();
+  await checkAndAlertDailyShortfalls({ get, all, logAudit, createNotification, sendAlert });
 }
 
 function startSweeper() {

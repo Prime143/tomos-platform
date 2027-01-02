@@ -703,7 +703,7 @@ async function runTestSuite() {
           const dummyRows = await db.all("SELECT * FROM pipeline_telemetry WHERE pr_title = 'GitHub CI Telemetry Event'");
           assert.strictEqual(dummyRows.length, 0);
 
-          // 6. Verify Milestone Checkpoint Scoring while keeping 10-day task in_progress
+          // 6. Verify Small Milestone Scorecards, Auto-Rollup & Daily 2h Quota Deduction + Alerts
           const cpReviewRes = await fetch(base + '/api/tasks/' + taskRow.id + '/review', {
             method: 'PATCH',
             headers: {
@@ -712,6 +712,7 @@ async function runTestSuite() {
             },
             body: JSON.stringify({
               status: 'in_progress',
+              milestone_label: 'Day 2: PR #8',
               score: 92,
               rubric: { security: 23, quality: 24, arch: 23, time: 22 },
               feedback: 'Day 2 milestone verified cleanly.'
@@ -723,14 +724,51 @@ async function runTestSuite() {
           assert.strictEqual(cpReviewJson.task.score, 92);
           assert.strictEqual(cpReviewJson.task.grade, 'A+');
 
+          const cpReview2Res = await fetch(base + '/api/tasks/' + taskRow.id + '/review', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-admin-key': process.env.ADMIN_API_KEY
+            },
+            body: JSON.stringify({
+              status: 'in_progress',
+              milestone_label: 'Day 5: Adversarial Check',
+              score: 84,
+              rubric: { security: 21, quality: 21, arch: 21, time: 21 },
+              feedback: 'Second small milestone checked.'
+            })
+          });
+          assert.strictEqual(cpReview2Res.status, 200);
+          const cpReview2Json = await cpReview2Res.json();
+          assert.strictEqual(cpReview2Json.task.score, 88);
+          assert.strictEqual(cpReview2Json.task.grade, 'A');
+          assert.strictEqual(cpReview2Json.milestone_evaluations.length, 2);
+
+          // Simulate yesterday (1 completed IST day ago) with only 1.0h (3600s) logged vs 2.0h cap -> -2 pts penalty
+          await db.run("UPDATE candidates SET created_at = datetime('now', '-2 days') WHERE id = ?", [kaif.id]);
+          await db.run("UPDATE tasks SET created_at = datetime('now', '-2 days') WHERE id = ?", [taskRow.id]);
+          await db.run(
+            "INSERT INTO activity_logs (candidate_id, session_start, last_heartbeat, active_seconds, workstation_seconds, external_work_seconds, idle_seconds, status) VALUES (?, datetime('now', '-1 day'), datetime('now', '-1 day'), 3600, 3600, 0, 0, 'closed')",
+            [kaif.id]
+          );
+
+          const { checkAndAlertDailyShortfalls } = require('./services/evaluation');
+          const { sendAlert } = require('./notifier');
+          await checkAndAlertDailyShortfalls({ get: db.get, all: db.all, logAudit: db.logAudit, createNotification: db.createNotification, sendAlert });
+          await checkAndAlertDailyShortfalls({ get: db.get, all: db.all, logAudit: db.logAudit, createNotification: db.createNotification, sendAlert });
+
           const scRes = await fetch(base + '/api/candidate/scorecard', {
             headers: { 'Authorization': 'Bearer ' + kaif.access_token }
           });
           assert.strictEqual(scRes.status, 200);
           const scJson = await scRes.json();
-          assert.strictEqual(scJson.cumulative_score, 92);
-          assert.strictEqual(scJson.overall_grade, 'A+');
-          assert.strictEqual(scJson.evaluations.length, 1);
+          assert.strictEqual(scJson.raw_cumulative_score, 88);
+          assert.strictEqual(scJson.attendance_deduction, 2);
+          assert.strictEqual(scJson.cumulative_score, 86);
+          assert.strictEqual(scJson.overall_grade, 'A');
+          assert.strictEqual(scJson.small_evaluations.length, 2);
+          const quotaAlerts = await db.all("SELECT id FROM audit_trail WHERE candidate_id = ? AND event_type = 'DAILY_WORK_SHORTFALL_ALERT'", [kaif.id]);
+          assert.strictEqual(quotaAlerts.length, 1);
 
           const cohortRes = await fetch(base + '/api/governance/cohort', {
             headers: { 'x-admin-key': process.env.ADMIN_API_KEY }
@@ -738,7 +776,7 @@ async function runTestSuite() {
           assert.strictEqual(cohortRes.status, 200);
           const cohortJson = await cohortRes.json();
           const kaifCard = cohortJson.candidates.find((c) => c.id === kaif.id);
-          assert(kaifCard && kaifCard.evaluation.accuracy_pct === 92 && kaifCard.evaluation.work_score_pct >= 50);
+          assert(kaifCard && kaifCard.evaluation.raw_accuracy_pct === 88 && kaifCard.evaluation.attendance_deduction_pts === 2 && kaifCard.evaluation.accuracy_pct === 86);
 
           // 5. Verify YouTube RSS Atom Auto-Sync & DB Persistence (/api/public/videos)
           const { parseYoutubeAtomFeed, persistSyncedVideos } = require('./services/youtube-sync');

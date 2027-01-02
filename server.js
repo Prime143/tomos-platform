@@ -35,6 +35,11 @@ const {
 const { sendAlert } = require('./notifier');
 const { safeCompare, requireAdmin, requireCandidate, requireCandidateOrAdmin } = require('./middleware/auth');
 const { startSweeper, runGovernanceSweep, runSessionSweep } = require('./services/sweeper');
+const {
+  computeGradeFromScore,
+  getCandidateDailyWorkSummary,
+  recalculateTaskEvaluationRollup
+} = require('./services/evaluation');
 const { seedInitialCandidates } = require('./services/seeder');
 
 const app = express();
@@ -1767,7 +1772,7 @@ app.patch('/api/admin/tickets/:id/archive', requireAdmin, async (req, res) => {
 app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
   try {
     const taskId = req.params.id;
-    const { status, feedback, score, rubric } = req.body;
+    const { status, feedback, score, rubric, milestone_label } = req.body;
 
     if (!['completed', 'in_progress'].includes(status)) {
       return res.status(400).json({
@@ -1790,37 +1795,64 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
     let finalScore = task.score !== undefined ? task.score : null;
     let finalGrade = task.grade !== undefined ? task.grade : null;
     let rubricStr = task.rubric_breakdown !== undefined ? task.rubric_breakdown : null;
+    let latestEntryScore = null;
+    let latestEntryGrade = null;
+    let resolvedMilestoneLabel = null;
+    let rollup = { count: 0, avg_score: finalScore, grade: finalGrade, evaluations: [] };
 
     const hasNumericScore = score !== undefined && score !== null && score !== '' && !isNaN(parseInt(score, 10));
-    if (hasNumericScore) {
-      finalScore = Math.max(0, Math.min(100, parseInt(score, 10)));
-      if (finalScore >= 90) finalGrade = 'A+';
-      else if (finalScore >= 80) finalGrade = 'A';
-      else if (finalScore >= 70) finalGrade = 'B';
-      else if (finalScore >= 60) finalGrade = 'C';
-      else finalGrade = 'F';
-    }
     if (rubric && typeof rubric === 'object') {
       rubricStr = JSON.stringify(rubric);
     } else if (typeof rubric === 'string' && rubric.trim()) {
       rubricStr = rubric;
     }
 
-    await run(`
-      UPDATE tasks 
-      SET status = ?, 
-          score = ?, 
-          grade = ?, 
-          rubric_breakdown = ?, 
-          review_feedback = ? 
-      WHERE id = ?
-    `, [status, finalScore, finalGrade, rubricStr, feedback !== undefined ? feedback : (task.review_feedback || null), taskId]);
+    if (hasNumericScore) {
+      latestEntryScore = Math.max(0, Math.min(100, parseInt(score, 10)));
+      latestEntryGrade = computeGradeFromScore(latestEntryScore);
+      const existingCntRow = await get('SELECT COUNT(*) AS cnt FROM task_evaluations WHERE task_id = ?', [taskId]);
+      const nextNum = Number(existingCntRow?.cnt || 0) + 1;
+      resolvedMilestoneLabel = (milestone_label && String(milestone_label).trim())
+        ? String(milestone_label).trim().slice(0, 120)
+        : (status === 'completed' ? `Final Sign-Off (#${nextNum})` : `Milestone #${nextNum}`);
+
+      await run(
+        `INSERT INTO task_evaluations
+         (task_id, candidate_id, milestone_label, score, grade, rubric_breakdown, feedback, reviewed_by, is_final)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          taskId,
+          task.assigned_to || null,
+          resolvedMilestoneLabel,
+          latestEntryScore,
+          latestEntryGrade,
+          rubricStr,
+          feedback !== undefined ? feedback : null,
+          'Vijay Bhagwat Ukande (@Prime143)',
+          status === 'completed' ? 1 : 0
+        ]
+      );
+
+      await run(`UPDATE tasks SET status = ? WHERE id = ?`, [status, taskId]);
+      rollup = await recalculateTaskEvaluationRollup(taskId, { get, all, run });
+      finalScore = rollup.avg_score;
+      finalGrade = rollup.grade;
+    } else {
+      await run(
+        `UPDATE tasks SET status = ?, review_feedback = ? WHERE id = ?`,
+        [status, feedback !== undefined ? feedback : (task.review_feedback || null), taskId]
+      );
+      rollup = await recalculateTaskEvaluationRollup(taskId, { get, all, run });
+    }
 
     await logAudit(task.assigned_to, 'TASK_REVIEW_DECISION', {
       reviewedBy: 'Vijay Bhagwat Ukande (@Prime143)',
       taskId,
+      milestoneLabel: resolvedMilestoneLabel,
+      entryScore: latestEntryScore,
+      rolledUpScore: finalScore,
+      milestoneCount: rollup.count,
       status,
-      score: finalScore,
       grade: finalGrade,
       checkpointOnly: status === 'in_progress' && hasNumericScore,
       feedback: feedback || null
@@ -1829,33 +1861,34 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
     const isCompleted = status === 'completed';
     const isCheckpointScore = !isCompleted && hasNumericScore;
 
-    // In-app notification for candidate with evaluation scorecard
+    // In-app notification for candidate with small-milestone & rolled-up score
     if (task.assigned_to) {
-      const gradeText = finalGrade ? ` · Grade: ${finalGrade} (${finalScore}/100)` : '';
+      const entryText = latestEntryScore !== null ? ` · ${resolvedMilestoneLabel}: ${latestEntryScore}/100 (${latestEntryGrade})` : '';
+      const avgText = finalScore !== null ? ` · Whole Task Avg: ${finalScore}/100 (${finalGrade})` : '';
       const notifTitle = isCompleted
         ? 'Deliverable Evaluated & Approved'
-        : (isCheckpointScore ? 'Sprint Milestone Evaluated' : 'Task Revision Requested');
+        : (isCheckpointScore ? `Small Task Evaluated (${resolvedMilestoneLabel})` : 'Task Revision Requested');
       await createNotification(
         task.assigned_to,
         notifTitle,
-        `Task "${task.title}" updated to ${status.toUpperCase()}${gradeText}. Remarks: ${feedback || 'No remarks provided.'}`,
+        `Task "${task.title}"${entryText}${avgText}. Remarks: ${feedback || 'No remarks provided.'}`,
         (isCompleted || isCheckpointScore) ? 'success' : 'warning'
       );
     }
 
     const alertTitle = isCompleted
       ? 'Task Review: Completed / Approved'
-      : (isCheckpointScore ? 'Task Milestone Checkpoint Scored' : 'Task Review: Needs Revision');
+      : (isCheckpointScore ? `Milestone Evaluated (${resolvedMilestoneLabel})` : 'Task Review: Needs Revision');
     const alertColor = (isCompleted || isCheckpointScore) ? 'success' : 'danger';
 
     await sendAlert(
       alertTitle,
-      `Task **"${task.title}"** assigned to **${task.candidate_name || 'Unassigned'}** was updated to **${status.toUpperCase()}**${finalGrade ? ` (Score: ${finalScore}/100, Grade: ${finalGrade})` : ''}.`,
+      `Task **"${task.title}"** assigned to **${task.candidate_name || 'Unassigned'}** was updated to **${status.toUpperCase()}**${finalGrade ? ` (Milestone: ${latestEntryScore}/100, Whole Task Avg: ${finalScore}/100 ${finalGrade})` : ''}.`,
       alertColor,
       [
         { name: 'Task ID', value: String(taskId), inline: true },
-        { name: 'Status', value: status.toUpperCase(), inline: true },
-        { name: 'Score / Grade', value: finalScore !== null ? `${finalScore}/100 (${finalGrade})` : 'Unscored', inline: true },
+        { name: 'Milestone', value: resolvedMilestoneLabel || status.toUpperCase(), inline: true },
+        { name: 'Whole Task Avg', value: finalScore !== null ? `${finalScore}/100 (${finalGrade})` : 'Unscored', inline: true },
         { name: 'Lead Feedback', value: feedback || 'No additional remarks.', inline: false }
       ]
     );
@@ -1863,7 +1896,8 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
     const updatedTask = await get('SELECT * FROM tasks WHERE id = ?', [taskId]);
     res.json({
       message: `Task status updated to ${status}.`,
-      task: updatedTask
+      task: { ...updatedTask, milestone_evaluations: rollup.evaluations },
+      milestone_evaluations: rollup.evaluations
     });
   } catch (err) {
     console.error('[ERROR] [Tasks::Review]', err.message);
@@ -1873,48 +1907,63 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
 
 /**
  * GET /api/candidate/scorecard (Candidate Auth)
- * Returns the candidate's personal performance scorecard, cumulative GPA, and rubric ratings.
+ * Returns small milestone scorecards, whole-task rolled-up averages, daily 2h cap deduction, and net grade.
  */
 app.get('/api/candidate/scorecard', requireCandidate, async (req, res) => {
   try {
     const candidate = req.candidate;
 
-    const evaluatedTasks = await all(`
-      SELECT id, title, description, deadline, status, score, grade, rubric_breakdown, review_feedback, created_at
-      FROM tasks 
-      WHERE assigned_to = ? AND score IS NOT NULL AND COALESCE(is_archived, 0) = 0
-      ORDER BY id DESC
-    `, [candidate.id]);
+    const [taskRollups, smallEvaluations, stats, dailyWork] = await Promise.all([
+      all(
+        `SELECT id, title, description, deadline, status, score, grade, rubric_breakdown, review_feedback, created_at
+         FROM tasks 
+         WHERE assigned_to = ? AND score IS NOT NULL AND COALESCE(is_archived, 0) = 0
+         ORDER BY id DESC`,
+        [candidate.id]
+      ),
+      all(
+        `SELECT te.id, te.task_id, te.milestone_label, te.score, te.grade, te.rubric_breakdown,
+                te.feedback, te.reviewed_by, te.is_final, te.created_at,
+                t.title AS task_title, t.status AS task_status
+         FROM task_evaluations te
+         JOIN tasks t ON te.task_id = t.id
+         WHERE te.candidate_id = ? AND COALESCE(t.is_archived, 0) = 0
+         ORDER BY te.id DESC`,
+        [candidate.id]
+      ),
+      get(
+        `SELECT 
+          COUNT(*) AS total_tasks,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_tasks,
+          SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END) AS submitted_tasks,
+          ROUND(AVG(score), 1) AS avg_score
+         FROM tasks 
+         WHERE assigned_to = ? AND COALESCE(is_archived, 0) = 0`,
+        [candidate.id]
+      ),
+      getCandidateDailyWorkSummary(candidate.id, { get, all })
+    ]);
 
-    const stats = await get(`
-      SELECT 
-        COUNT(*) AS total_tasks,
-        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_tasks,
-        SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END) AS submitted_tasks,
-        ROUND(AVG(score), 1) AS avg_score
-      FROM tasks 
-      WHERE assigned_to = ? AND COALESCE(is_archived, 0) = 0
-    `, [candidate.id]);
-
-    const avgScore = stats.avg_score || 0;
-    let overallGrade = 'N/A';
-    if (evaluatedTasks.length > 0) {
-      if (avgScore >= 90) overallGrade = 'A+';
-      else if (avgScore >= 80) overallGrade = 'A';
-      else if (avgScore >= 70) overallGrade = 'B';
-      else if (avgScore >= 60) overallGrade = 'C';
-      else overallGrade = 'F';
-    }
+    const rawAvgScore = stats && stats.avg_score !== null && stats.avg_score !== undefined ? Number(stats.avg_score) : 0;
+    const attendanceDeduction = Number(dailyWork?.total_deduction_pts || 0);
+    const hasScores = taskRollups.length > 0 || smallEvaluations.length > 0;
+    const netScore = hasScores ? Math.max(0, Math.round(rawAvgScore - attendanceDeduction)) : 0;
+    const overallGrade = hasScores ? computeGradeFromScore(netScore) : 'N/A';
 
     res.json({
       candidate: { id: candidate.id, name: candidate.name, role: candidate.role },
-      total_assigned: stats.total_tasks || 0,
-      completed_count: stats.completed_tasks || 0,
-      submitted_count: stats.submitted_tasks || 0,
-      cumulative_score: avgScore,
+      total_assigned: stats?.total_tasks || 0,
+      completed_count: stats?.completed_tasks || 0,
+      submitted_count: stats?.submitted_tasks || 0,
+      raw_cumulative_score: rawAvgScore,
+      attendance_deduction: attendanceDeduction,
+      cumulative_score: netScore,
       overall_grade: overallGrade,
-      evaluations: evaluatedTasks,
-      evaluated_tasks: evaluatedTasks
+      daily_work_summary: dailyWork,
+      small_evaluations: smallEvaluations,
+      task_rollups: taskRollups,
+      evaluations: smallEvaluations,
+      evaluated_tasks: taskRollups
     });
   } catch (err) {
     console.error('[ERROR] [Candidate::Scorecard]', err.message);
@@ -3107,28 +3156,38 @@ app.get('/api/admin/audit', requireAdmin, async (req, res) => {
  */
 app.get('/api/admin/tasks', requireAdmin, async (req, res) => {
   try {
-    const tasks = await all(`
-      SELECT 
-        t.*,
-        c.name AS candidate_name,
-        c.role AS candidate_role
-      FROM tasks t
-      LEFT JOIN candidates c ON t.assigned_to = c.id
-      ORDER BY 
-        CASE 
-          WHEN t.status = 'submitted' THEN 1
-          WHEN t.status = 'overdue' THEN 2
-          WHEN t.status = 'in_progress' THEN 3
-          WHEN t.status = 'pending' THEN 4
-          ELSE 5
-        END,
-        t.deadline ASC;
-    `);
+    const [tasks, evalRows] = await Promise.all([
+      all(`
+        SELECT 
+          t.*,
+          c.name AS candidate_name,
+          c.role AS candidate_role
+        FROM tasks t
+        LEFT JOIN candidates c ON t.assigned_to = c.id
+        ORDER BY 
+          CASE 
+            WHEN t.status = 'submitted' THEN 1
+            WHEN t.status = 'overdue' THEN 2
+            WHEN t.status = 'in_progress' THEN 3
+            WHEN t.status = 'pending' THEN 4
+            ELSE 5
+          END,
+          t.deadline ASC;
+      `),
+      all('SELECT * FROM task_evaluations ORDER BY id ASC')
+    ]);
+
+    const evalMap = {};
+    for (const ev of evalRows || []) {
+      if (!evalMap[ev.task_id]) evalMap[ev.task_id] = [];
+      evalMap[ev.task_id].push(ev);
+    }
 
     const now = new Date();
     const enriched = tasks.map(t => ({
       ...t,
-      is_overdue: t.status !== 'completed' && new Date(t.deadline) < now
+      is_overdue: t.status !== 'completed' && new Date(t.deadline) < now,
+      milestone_evaluations: evalMap[t.id] || []
     }));
 
     res.json({ total: enriched.length, tasks: enriched });
@@ -3294,6 +3353,14 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       workLogCountMap[w.candidate_id] = Number(w.cnt || 0);
     });
 
+    const dailySummaries = await Promise.all(
+      candidates.map(c => getCandidateDailyWorkSummary(c.id, { get, all }))
+    );
+    const dailyMap = {};
+    candidates.forEach((c, idx) => {
+      dailyMap[c.id] = dailySummaries[idx];
+    });
+
     const enriched = candidates.map(c => {
       const active = Number(c.total_active_seconds || 0);
       const idle = Number(c.idle_seconds || 0);
@@ -3312,11 +3379,17 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       };
       const prStats = prStatsMap[c.id] || { pr_total: 0, pr_passed: 0 };
       const checkpointsCount = workLogCountMap[c.id] || 0;
+      const dailyWork = dailyMap[c.id] || { total_deduction_pts: 0, today_logged_seconds: 0, daily_target_seconds: 7200 };
+      const attendanceDeduction = Number(dailyWork.total_deduction_pts || 0);
+
       const completionPct = taskStats.total_tasks > 0
         ? Math.round((taskStats.completed_count / taskStats.total_tasks) * 100)
         : 0;
-      const accuracyPct = taskStats.scored_count > 0 && taskStats.avg_score !== null
+      const rawAccuracyPct = taskStats.scored_count > 0 && taskStats.avg_score !== null
         ? Math.round(taskStats.avg_score)
+        : null;
+      const accuracyPct = rawAccuracyPct !== null
+        ? Math.max(0, rawAccuracyPct - attendanceDeduction)
         : null;
       const onTimePct = taskStats.completed_count > 0
         ? Math.round((taskStats.on_time_count / taskStats.completed_count) * 100)
@@ -3335,8 +3408,6 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       let workScorePct = null;
       if (taskStats.total_tasks > 0) {
         if (accuracyPct !== null) {
-          // Dynamically blend all active verified engineering signals:
-          // Lead rubric accuracy (0.45), milestone/task progress (0.30), CI/PR pass rate (0.15), session focus (0.10)
           let weightedSum = (0.45 * accuracyPct) + (0.30 * progressPct);
           let weightTotal = 0.75;
           if (prPassPct !== null) {
@@ -3349,9 +3420,9 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
           }
           workScorePct = Math.round(weightedSum / weightTotal);
         } else if (prPassPct !== null) {
-          workScorePct = Math.min(100, Math.round((0.65 * progressPct) + (0.35 * prPassPct)));
+          workScorePct = Math.max(0, Math.min(100, Math.round((0.65 * progressPct) + (0.35 * prPassPct)) - attendanceDeduction));
         } else {
-          workScorePct = progressPct;
+          workScorePct = Math.max(0, progressPct - attendanceDeduction);
         }
       }
 
@@ -3364,9 +3435,12 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
         has_session_telemetry: total >= 60,
         work_checkpoints_count: checkpointsCount,
         pr_stats: prStats,
+        daily_work: dailyWork,
         evaluation: {
           completion_pct: completionPct,
+          raw_accuracy_pct: rawAccuracyPct,
           accuracy_pct: accuracyPct,
+          attendance_deduction_pts: attendanceDeduction,
           on_time_pct: onTimePct,
           focus_pct: focusScore,
           work_score_pct: workScorePct,

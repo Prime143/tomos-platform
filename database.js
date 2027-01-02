@@ -231,6 +231,21 @@ const SCHEMA_TABLES = [
     thumbnail_url TEXT NOT NULL,
     source TEXT DEFAULT 'youtube_rss',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );`,
+  `CREATE TABLE IF NOT EXISTS task_evaluations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    candidate_id INTEGER,
+    milestone_label TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    grade TEXT NOT NULL,
+    rubric_breakdown TEXT,
+    feedback TEXT,
+    reviewed_by TEXT DEFAULT 'Vijay Bhagwat Ukande (@Prime143)',
+    is_final INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
   );`
 ];
 
@@ -302,7 +317,8 @@ const SCHEMA_DATA_FIXUPS = [
   "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha = '79cffbd' AND pr_number = 9;",
   "DELETE FROM pipeline_telemetry WHERE commit_sha = 'HEAD' AND pr_title = 'GitHub CI Telemetry Event';",
   "DELETE FROM pipeline_telemetry WHERE commit_sha LIKE 'ISS-%' AND id NOT IN (SELECT MAX(id) FROM pipeline_telemetry WHERE commit_sha LIKE 'ISS-%' GROUP BY commit_sha);",
-  "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha LIKE 'ISS-%' AND ci_status != 'passed';"
+  "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha LIKE 'ISS-%' AND ci_status != 'passed';",
+  "INSERT INTO task_evaluations (task_id, candidate_id, milestone_label, score, grade, rubric_breakdown, feedback, is_final, created_at) SELECT t.id, t.assigned_to, CASE WHEN t.status = 'completed' THEN 'Final Sign-Off' ELSE 'Milestone #1' END, t.score, COALESCE(t.grade, 'A'), t.rubric_breakdown, t.review_feedback, CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END, COALESCE(t.created_at, CURRENT_TIMESTAMP) FROM tasks t WHERE t.score IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_evaluations te WHERE te.task_id = t.id);"
 ];
 
 const SCHEMA_INDEXES = [
@@ -327,7 +343,9 @@ const SCHEMA_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_notifications_candidate_id ON notifications(candidate_id);',
   'CREATE INDEX IF NOT EXISTS idx_notifications_is_read ON notifications(is_read);',
   'CREATE INDEX IF NOT EXISTS idx_work_logs_candidate_id ON work_logs(candidate_id);',
-  'CREATE INDEX IF NOT EXISTS idx_work_logs_task_id ON work_logs(task_id);'
+  'CREATE INDEX IF NOT EXISTS idx_work_logs_task_id ON work_logs(task_id);',
+  'CREATE INDEX IF NOT EXISTS idx_task_evaluations_task_id ON task_evaluations(task_id);',
+  'CREATE INDEX IF NOT EXISTS idx_task_evaluations_candidate_id ON task_evaluations(candidate_id);'
 ];
 
 const MIRROR_TABLES_ORDER = [
@@ -344,6 +362,7 @@ const MIRROR_TABLES_ORDER = [
   'tickets',
   'notifications',
   'work_logs',
+  'task_evaluations',
   'pipeline_telemetry',
   'youtube_videos'
 ];

@@ -1908,9 +1908,22 @@
         <div class="form-group">
           <label class="form-label">Review Decision</label>
           <select id="reviewDecision" class="form-select" onchange="toggleReviewRubric()" required>
-            <option value="in_progress">★ Score Milestone Checkpoint (Keep In-Progress)</option>
-            <option value="completed">✓ Approve &amp; Mark Completed (Final Sign-Off)</option>
+            <option value="in_progress">★ Score Small Milestone (Auto-Averages Into Whole Task)</option>
+            <option value="completed">✓ Approve &amp; Mark Whole Task Completed (Final Sign-Off)</option>
           </select>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Milestone / Small Task Name (Optional)</label>
+          <input type="text" id="reviewMilestoneLabel" class="form-input form-input-mono"
+            placeholder="e.g. Day 2: PR #8 Ed25519Verifier (auto-numbered if blank)" />
+        </div>
+
+        <div id="reviewHistoryBox" style="display:none; background:var(--bg-root); border:1px solid var(--border-subtle); border-radius:4px; padding:0.65rem 0.8rem; margin-bottom:0.85rem;">
+          <div style="font-size:10.5px; font-weight:600; color:var(--text-secondary); margin-bottom:0.35rem;">
+            Scored Small Milestones (Rolled-up Whole Task Average)
+          </div>
+          <div id="reviewHistoryList" style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted);"></div>
         </div>
 
         <div id="rubricSection">
@@ -2834,9 +2847,9 @@
                   </div>
                 </div>
                 <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-muted); font-family:var(--font-mono); margin-top:4px; padding-top:4px; border-top:1px dashed var(--border-subtle);">
-                  <span>Logs: ${c.work_checkpoints_count || 0}</span>
+                  <span>Today: ${((c.daily_work?.today_logged_seconds || 0) / 3600).toFixed(1)}h/2h</span>
                   <span>PRs Pass: ${prStats.pr_passed}/${prStats.pr_total}</span>
-                  <span>Time: ${formatSeconds(c.total_active_seconds || 0)}</span>
+                  <span>${(ev.attendance_deduction_pts || 0) > 0 ? `<span style="color:var(--status-red);">Quota: -${ev.attendance_deduction_pts}pts</span>` : `Time: ${formatSeconds(c.total_active_seconds || 0)}`}</span>
                 </div>
               </div>
 
@@ -4231,6 +4244,29 @@
       }
 
       document.getElementById('reviewDecision').value = (task.status === 'completed' || task.status === 'submitted') ? 'completed' : 'in_progress';
+      const mlInput = document.getElementById('reviewMilestoneLabel');
+      if (mlInput) mlInput.value = '';
+      const histBox = document.getElementById('reviewHistoryBox');
+      const histList = document.getElementById('reviewHistoryList');
+      const milestones = Array.isArray(task.milestone_evaluations) ? task.milestone_evaluations : [];
+      if (histBox && histList) {
+        if (milestones.length > 0) {
+          histBox.style.display = 'block';
+          histList.innerHTML = milestones.map(m => `
+            <div style="display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dashed var(--border-subtle);">
+              <span>${escapeHtml(m.milestone_label)}</span>
+              <span style="color:var(--accent-gold-bright); font-weight:700;">${m.score}/100 (${escapeHtml(m.grade)})</span>
+            </div>
+          `).join('') + `
+            <div style="margin-top:4px; text-align:right; color:var(--status-green); font-weight:700;">
+              Current Whole-Task Avg: ${task.score !== null && task.score !== undefined ? `${task.score}/100 (${task.grade || ''})` : '—'}
+            </div>
+          `;
+        } else {
+          histBox.style.display = 'none';
+          histList.innerHTML = '';
+        }
+      }
       document.getElementById('reviewScore').value = (task.score !== null && task.score !== undefined) ? task.score : '';
       document.getElementById('rubricSecurity').value = rubric ? (rubric.security ?? '') : '';
       document.getElementById('rubricQuality').value = rubric ? (rubric.quality ?? '') : '';
@@ -4276,6 +4312,7 @@
       e.preventDefault();
       const id = document.getElementById('reviewTaskId').value;
       const status = document.getElementById('reviewDecision').value;
+      const milestone_label = (document.getElementById('reviewMilestoneLabel')?.value || '').trim();
       const score = parseInt(document.getElementById('reviewScore').value) || 0;
       const feedback = document.getElementById('reviewFeedback').value.trim();
 
@@ -4289,7 +4326,7 @@
       try {
         await apiFetch(`/api/tasks/${id}/review`, {
           method: 'PATCH',
-          body: JSON.stringify({ status, score, rubric, feedback })
+          body: JSON.stringify({ status, score, rubric, feedback, milestone_label: milestone_label || undefined })
         });
         closeReviewModal();
         loadTasks();

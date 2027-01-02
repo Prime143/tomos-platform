@@ -1258,6 +1258,19 @@
           </div>
 
           <div class="panel-title" style="margin-bottom:0.75rem; font-size:12px;">Evaluated Deliverable Records</div>
+          <div id="dailyWorkQuotaCard" style="background:var(--bg-surface-elevated); padding:0.9rem 1rem; border-radius:4px; border:1px solid var(--border-subtle); border-left:3px solid var(--accent-blue); margin-bottom:1.1rem;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.4rem;">
+              <span style="font-size:12px; font-weight:700; color:var(--text-primary);">Daily 2-Hour Work Cap &amp; Attendance Compliance</span>
+              <span id="dailyWorkPenaltyBadge" class="badge badge-online" style="font-family:var(--font-mono);">On Track (0 pts deducted)</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-secondary); margin-bottom:4px;">
+              <span id="dailyWorkProgressText">Today: 0.00h / 2.00h daily cap</span>
+              <span id="dailyWorkDaysSummary" style="font-family:var(--font-mono); color:var(--text-muted);">Completed days: 0 met · 0 missed</span>
+            </div>
+            <div style="height:6px; background:var(--bg-root); border-radius:3px; overflow:hidden;">
+              <div id="dailyWorkProgressBar" style="height:100%; width:0%; background:var(--status-green); transition:width 0.3s;"></div>
+            </div>
+          </div>
           <div id="scorecardList">
             <div
               style="padding:2rem; text-align:center; color:var(--text-muted); border:1px solid var(--border-subtle); border-radius:4px;">
@@ -3107,59 +3120,110 @@
         if (!res.ok) return;
 
         const data = await res.json();
-        const evals = data.evaluations || [];
+        const smallEvals = data.small_evaluations || data.evaluations || [];
+        const rollups = data.task_rollups || data.evaluated_tasks || [];
+        const dw = data.daily_work_summary || {};
 
         const grade = data.overall_grade || '—';
+        const rawScore = data.raw_cumulative_score !== undefined ? data.raw_cumulative_score : data.cumulative_score;
+        const penalty = Number(data.attendance_deduction || 0);
         document.getElementById('scorecardOverallGrade').innerText = grade;
         document.getElementById('scorecardOverallGrade').style.color = grade === 'A+' || grade === 'A' ? 'var(--status-green)' : 'var(--text-primary)';
-        document.getElementById('scorecardAvgScore').innerText = `${data.cumulative_score !== null ? data.cumulative_score : '—'} / 100`;
-        document.getElementById('scorecardCompletedCount').innerText = data.completed_count || 0;
+        document.getElementById('scorecardAvgScore').innerText = penalty > 0
+          ? `${data.cumulative_score} / 100 (Raw ${rawScore} − ${penalty} quota)`
+          : `${data.cumulative_score !== null ? data.cumulative_score : '—'} / 100`;
+        document.getElementById('scorecardCompletedCount').innerText = `${smallEvals.length} Milestones · ${rollups.length} Tasks`;
         document.getElementById('scorecardSummaryBadge').innerText = grade !== '—' ? `Grade: ${grade}` : 'Unrated';
 
+        // Update Daily 2h Quota Card
+        const todayHrs = ((dw.today_logged_seconds || 0) / 3600).toFixed(2);
+        const todayPct = Math.min(100, Math.round(((dw.today_logged_seconds || 0) / (dw.daily_target_seconds || 7200)) * 100));
+        const pBadge = document.getElementById('dailyWorkPenaltyBadge');
+        const pText = document.getElementById('dailyWorkProgressText');
+        const pDays = document.getElementById('dailyWorkDaysSummary');
+        const pBar = document.getElementById('dailyWorkProgressBar');
+        if (pText) pText.innerText = `Today (${dw.today_ist || 'IST'}): ${todayHrs}h / 2.00h daily cap`;
+        if (pDays) pDays.innerText = `Completed sprint days: ${dw.met_days_count || 0} met · ${dw.missed_days_count || 0} shortfall`;
+        if (pBar) {
+          pBar.style.width = `${todayPct}%`;
+          pBar.style.background = todayPct >= 100 ? 'var(--status-green)' : 'var(--accent-gold)';
+        }
+        if (pBadge) {
+          if (penalty > 0) {
+            pBadge.className = 'badge badge-critical';
+            pBadge.innerText = `Attendance Deduction: -${penalty} pts`;
+          } else {
+            pBadge.className = 'badge badge-online';
+            pBadge.innerText = 'On Track (0 pts deducted)';
+          }
+        }
+
         const list = document.getElementById('scorecardList');
-        if (evals.length === 0) {
+        if (smallEvals.length === 0 && rollups.length === 0) {
           list.innerHTML = `
             <div style="padding:2.5rem; text-align:center; color:var(--text-muted); border:1px solid var(--border-subtle); border-radius:4px;">
-              No completed deliverables evaluated yet. Deliverables undergo review across Architecture & Security, Code Quality, Documentation, and Timeliness.
+              No milestone or deliverable evaluations recorded yet. Deliverables undergo review across Arch &amp; Security, Implementation, Docs &amp; Tests, and Resilience.
             </div>
           `;
           return;
         }
 
-        list.innerHTML = evals.map(ev => {
-          let rubric = null;
-          try { rubric = typeof ev.rubric_breakdown === 'string' ? JSON.parse(ev.rubric_breakdown) : ev.rubric_breakdown; } catch (_) { }
-
-          return `
-            <div style="background:var(--bg-surface-elevated); border:1px solid var(--border-subtle); border-radius:4px; padding:1.25rem; margin-bottom:1rem;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
-                <div>
-                  <span style="font-weight:700; font-size:14px; color:var(--text-primary);">${escapeHtml(ev.title)}</span>
-                  <span style="margin-left:0.5rem; font-family:var(--font-mono); font-size:11px; color:var(--text-muted);">#${ev.id}</span>
-                </div>
-                <div style="display:flex; align-items:center; gap:0.5rem;">
-                  <span style="font-family:var(--font-mono); font-size:16px; font-weight:800; color:var(--text-primary);">${ev.score || 0}/100</span>
-                  <span class="badge badge-online">${ev.grade || 'A'}</span>
-                  <span class="badge ${ev.status === 'completed' ? 'badge-online' : 'badge-idle'}">${ev.status === 'completed' ? 'Final Completed' : 'Milestone Checkpoint'}</span>
-                </div>
+        let html = '';
+        if (rollups.length > 0) {
+          html += `<div style="font-size:11px; font-weight:700; color:var(--text-secondary); margin-bottom:0.5rem;">WHOLE TASK ROLLUPS (AUTOMATIC AVERAGE OF MILESTONES)</div>`;
+          html += rollups.map(t => `
+            <div style="background:var(--bg-surface-elevated); border:1px solid var(--border-strong); border-left:3px solid var(--accent-gold); border-radius:4px; padding:0.9rem 1.1rem; margin-bottom:0.75rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+              <div>
+                <div style="font-weight:700; font-size:13.5px; color:var(--text-primary);">${escapeHtml(t.title)}</div>
+                <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Task #${t.id} · Status: ${escapeHtml(String(t.status || '').toUpperCase())}</div>
               </div>
-
-              ${rubric ? `
-                <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:0.5rem; margin-bottom:0.75rem; background:var(--bg-surface); padding:0.6rem; border-radius:4px;">
-                  <div style="font-size:11px;"><span style="color:var(--text-muted);">Architecture/Security:</span> <strong style="font-family:var(--font-mono);">${rubric.security ?? rubric.arch ?? '—'}/25</strong></div>
-                  <div style="font-size:11px;"><span style="color:var(--text-muted);">Code Quality:</span> <strong style="font-family:var(--font-mono);">${rubric.quality ?? '—'}/25</strong></div>
-                  <div style="font-size:11px;"><span style="color:var(--text-muted);">System Design:</span> <strong style="font-family:var(--font-mono);">${rubric.arch ?? '—'}/25</strong></div>
-                  <div style="font-size:11px;"><span style="color:var(--text-muted);">Timeliness:</span> <strong style="font-family:var(--font-mono);">${rubric.time ?? '—'}/25</strong></div>
-                </div>
-              ` : ''}
-
-              <div style="font-size:12px; color:var(--text-secondary); line-height:1.5; border-top:1px solid var(--border-subtle); padding-top:0.6rem;">
-                <strong style="color:var(--text-primary); font-size:11px;">Lead feedback:</strong><br>
-                ${escapeHtml(ev.review_feedback || 'No remarks provided.')}
+              <div style="display:flex; align-items:center; gap:0.5rem;">
+                <span style="font-family:var(--font-mono); font-size:15px; font-weight:800; color:var(--accent-gold-bright);">Task Avg: ${t.score}/100</span>
+                <span class="badge badge-online">${escapeHtml(t.grade || 'A')}</span>
               </div>
             </div>
-          `;
-        }).join('');
+          `).join('');
+        }
+
+        if (smallEvals.length > 0) {
+          html += `<div style="font-size:11px; font-weight:700; color:var(--text-secondary); margin:1rem 0 0.5rem;">SMALL TASK / MILESTONE SCORECARDS</div>`;
+          html += smallEvals.map(ev => {
+            let rubric = null;
+            try { rubric = typeof ev.rubric_breakdown === 'string' ? JSON.parse(ev.rubric_breakdown) : ev.rubric_breakdown; } catch (_) { }
+
+            return `
+              <div style="background:var(--bg-surface-elevated); border:1px solid var(--border-subtle); border-radius:4px; padding:1.1rem; margin-bottom:0.85rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.65rem;">
+                  <div>
+                    <span style="font-weight:700; font-size:13.5px; color:var(--text-primary);">${escapeHtml(ev.milestone_label || ev.task_title)}</span>
+                    <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Parent Task #${ev.task_id}: ${escapeHtml(ev.task_title || '')}</div>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <span style="font-family:var(--font-mono); font-size:16px; font-weight:800; color:var(--text-primary);">${ev.score || 0}/100</span>
+                    <span class="badge badge-online">${escapeHtml(ev.grade || 'A')}</span>
+                    <span class="badge ${ev.is_final ? 'badge-online' : 'badge-idle'}">${ev.is_final ? 'Final Sign-Off' : 'Milestone'}</span>
+                  </div>
+                </div>
+
+                ${rubric ? `
+                  <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:0.5rem; margin-bottom:0.65rem; background:var(--bg-surface); padding:0.55rem; border-radius:4px;">
+                    <div style="font-size:11px;"><span style="color:var(--text-muted);">Arch &amp; Security:</span> <strong style="font-family:var(--font-mono);">${rubric.security ?? '—'}/25</strong></div>
+                    <div style="font-size:11px;"><span style="color:var(--text-muted);">Implementation:</span> <strong style="font-family:var(--font-mono);">${rubric.quality ?? '—'}/25</strong></div>
+                    <div style="font-size:11px;"><span style="color:var(--text-muted);">Docs &amp; Tests:</span> <strong style="font-family:var(--font-mono);">${rubric.arch ?? '—'}/25</strong></div>
+                    <div style="font-size:11px;"><span style="color:var(--text-muted);">Resilience:</span> <strong style="font-family:var(--font-mono);">${rubric.time ?? '—'}/25</strong></div>
+                  </div>
+                ` : ''}
+
+                <div style="font-size:12px; color:var(--text-secondary); line-height:1.5; border-top:1px solid var(--border-subtle); padding-top:0.55rem;">
+                  <strong style="color:var(--text-primary); font-size:11px;">Lead feedback (${escapeHtml(ev.reviewed_by || 'Lead')}):</strong><br>
+                  ${escapeHtml(ev.feedback || 'No remarks provided.')}
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+
+        list.innerHTML = html;
 
       } catch (_) { }
     }
