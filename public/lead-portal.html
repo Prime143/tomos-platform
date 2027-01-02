@@ -2811,8 +2811,8 @@
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                   <span style="color:var(--text-muted); font-size:10px; font-weight:500;">CI path-guard:</span>
                   ${latestPr ? `
-                    <span class="badge ${latestPr.path_guard_status === 'passed' ? 'badge-online' : (latestPr.path_guard_status === 'failed' ? 'badge-critical' : 'badge-high')}" style="font-size:9px;">
-                      ${latestPr.path_guard_status.toUpperCase()}
+                    <span class="badge ${latestPr.is_merged === 1 && latestPr.path_guard_status === 'passed' ? 'badge-online' : (latestPr.path_guard_status === 'failed' ? 'badge-critical' : 'badge-high')}" style="font-size:9px;">
+                      ${latestPr.is_merged === 1 && latestPr.path_guard_status === 'passed' ? 'PASSED' : (latestPr.path_guard_status === 'failed' ? 'FAILED' : 'UNMERGED')}
                     </span>
                   ` : '<span class="badge badge-offline" style="font-size:9px;">No PR Dispatched</span>'}
                 </div>
@@ -2822,8 +2822,8 @@
                       ${latestPr.pr_number ? `PR #${latestPr.pr_number}` : 'CI Run'}
                     </a>
                     <span class="telemetry-tag">${latestPr.commit_sha || 'HEAD'}</span>
-                    <span class="badge ${latestPr.ci_status === 'passed' ? 'badge-online' : (latestPr.ci_status === 'running' || latestPr.ci_status === 'pending' ? 'badge-high' : 'badge-critical')}" style="font-size:9px;">
-                      ${latestPr.ci_status}
+                    <span class="badge ${latestPr.is_merged === 1 && latestPr.ci_status === 'passed' ? 'badge-online' : (latestPr.ci_status === 'failed' ? 'badge-critical' : 'badge-high')}" style="font-size:9px;">
+                      ${latestPr.is_merged === 1 && latestPr.ci_status === 'passed' ? 'merged · passed' : (latestPr.ci_status === 'failed' ? 'unmerged · closed' : 'awaiting merge')}
                     </span>
                   </div>
                 ` : ''}
@@ -3274,7 +3274,7 @@
             pgEl.innerText = '0 PRs Logged';
             pgEl.style.color = 'var(--text-muted)';
           } else {
-            const passed = list.filter(p => p.path_guard_status === 'passed' && p.ci_status === 'passed').length;
+            const passed = list.filter(p => p.path_guard_status === 'passed' && p.ci_status === 'passed' && (!p.pr_number || p.is_merged === 1)).length;
             const rate = Math.round((passed / list.length) * 100);
             pgEl.innerText = `${rate}% (${passed}/${list.length} Passing)`;
             pgEl.style.color = rate === 100 ? 'var(--status-green)' : 'var(--status-amber)';

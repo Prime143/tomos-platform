@@ -3356,7 +3356,7 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
         SELECT
           candidate_id,
           COUNT(*) AS pr_total,
-          SUM(CASE WHEN path_guard_status = 'passed' AND ci_status = 'passed' THEN 1 ELSE 0 END) AS pr_passed
+          SUM(CASE WHEN COALESCE(is_merged, 0) = 1 AND path_guard_status = 'passed' AND ci_status = 'passed' THEN 1 ELSE 0 END) AS pr_passed
         FROM pipeline_telemetry
         WHERE candidate_id IS NOT NULL
         GROUP BY candidate_id
@@ -4205,6 +4205,7 @@ app.post('/api/webhooks/github', async (req, res) => {
     let commitSha = 'HEAD';
     let pathGuardStatus = 'pending';
     let ciStatus = 'pending';
+    let isMerged = 0;
     let ciRunUrl = null;
     let auditEventType = 'GITHUB_WEBHOOK_INGESTED';
     let existingPipelineId = null;
@@ -4236,6 +4237,7 @@ app.post('/api/webhooks/github', async (req, res) => {
       prUrl = head.url || body.compare || defaultRepoUrl;
       pathGuardStatus = 'passed';
       ciStatus = 'passed';
+      isMerged = 1;
     } else if (body.pull_request) {
       auditEventType = 'GITHUB_PR_INGESTED';
       prNumber = body.pull_request.number;
@@ -4251,15 +4253,14 @@ app.post('/api/webhooks/github', async (req, res) => {
       actorLabel = resolved.actorLabel;
       targetPath = resolved.targetPath ? `${repoShort}: ${resolved.targetPath}` : `${repoShort} (${branch})`;
 
-      if (body.action === 'opened' || body.action === 'reopened' || body.action === 'synchronize') {
-        ciStatus = normalizePipelineStatus(body.ci_status, 'pending');
-        pathGuardStatus = normalizePipelineStatus(body.path_guard_status, 'pending');
-      } else if (body.action === 'closed') {
-        ciStatus = body.pull_request.merged ? 'passed' : normalizePipelineStatus(body.ci_status, 'failed');
-        pathGuardStatus = body.pull_request.merged ? 'passed' : normalizePipelineStatus(body.path_guard_status, 'pending');
+      if (body.action === 'closed') {
+        isMerged = body.pull_request.merged ? 1 : 0;
+        ciStatus = isMerged ? 'passed' : 'failed';
+        pathGuardStatus = isMerged ? 'passed' : 'failed';
       } else {
-        ciStatus = normalizePipelineStatus(body.ci_status, 'pending');
-        pathGuardStatus = normalizePipelineStatus(body.path_guard_status, 'pending');
+        isMerged = 0;
+        ciStatus = 'pending';
+        pathGuardStatus = 'pending';
       }
       if (prNumber) {
         const existingPrRow = await get(
@@ -4282,6 +4283,7 @@ app.post('/api/webhooks/github', async (req, res) => {
       commitSha = `ISS-${issue.number}`;
       pathGuardStatus = 'passed';
       ciStatus = 'passed';
+      isMerged = 1;
       const existingIssueRow = await get(
         'SELECT id FROM pipeline_telemetry WHERE commit_sha = ? ORDER BY id DESC LIMIT 1',
         [commitSha]
@@ -4312,6 +4314,13 @@ app.post('/api/webhooks/github', async (req, res) => {
         prevRow = await get('SELECT * FROM pipeline_telemetry WHERE pr_number = ? ORDER BY id DESC LIMIT 1', [prNumber]);
       }
 
+      // Strictly do not mark PR checks as 'passed' until the PR is actually merged into main
+      const effectivePrStatus = (rawSt, mergedFlag) => {
+        if (mergedFlag) return rawSt;
+        if (rawSt === 'failed') return 'failed';
+        return 'pending';
+      };
+
       if (prevRow) {
         existingPipelineId = prevRow.id;
         candidateId = prevRow.candidate_id;
@@ -4322,16 +4331,20 @@ app.post('/api/webhooks/github', async (req, res) => {
         prTitle = prevRow.pr_title || prTitle;
         prUrl = prevRow.pr_url || prUrl;
         branch = prevRow.branch || branch;
-        pathGuardStatus = isPathGuardCheck ? runStatus : (prevRow.path_guard_status || 'pending');
-        ciStatus = isPathGuardCheck ? (prevRow.ci_status || 'pending') : runStatus;
+        isMerged = prevRow.is_merged ? 1 : 0;
+        const gatedStatus = prNumber ? effectivePrStatus(runStatus, isMerged) : runStatus;
+        pathGuardStatus = isPathGuardCheck ? gatedStatus : (prevRow.path_guard_status || 'pending');
+        ciStatus = isPathGuardCheck ? (prevRow.ci_status || 'pending') : gatedStatus;
       } else {
         const senderLogin = runObj.actor?.login || body.sender?.login || '';
         const resolved = await resolveGithubActor(senderLogin, branch);
         candidateId = resolved.candidateId;
         candidateName = resolved.candidateName;
         actorLabel = resolved.actorLabel;
-        pathGuardStatus = isPathGuardCheck ? runStatus : 'pending';
-        ciStatus = isPathGuardCheck ? 'pending' : runStatus;
+        isMerged = (!prNumber && branch === 'main') ? 1 : 0;
+        const gatedStatus = prNumber ? effectivePrStatus(runStatus, isMerged) : runStatus;
+        pathGuardStatus = isPathGuardCheck ? gatedStatus : 'pending';
+        ciStatus = isPathGuardCheck ? 'pending' : gatedStatus;
       }
     } else if (body.candidate_id || body.github_username || body.actor) {
       if (body.candidate_id) {
@@ -4386,16 +4399,16 @@ app.post('/api/webhooks/github', async (req, res) => {
       await run(
         `UPDATE pipeline_telemetry
          SET candidate_id = ?, candidate_name = ?, branch = ?, target_path = ?, pr_number = ?, pr_title = ?, pr_url = ?, commit_sha = ?,
-             path_guard_status = ?, ci_status = ?, ci_run_url = COALESCE(?, ci_run_url), updated_at = CURRENT_TIMESTAMP
+             path_guard_status = ?, ci_status = ?, is_merged = ?, ci_run_url = COALESCE(?, ci_run_url), updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`,
-        [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, ciRunUrl, existingPipelineId]
+        [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, isMerged, ciRunUrl, existingPipelineId]
       );
     } else {
       await run(
         `INSERT INTO pipeline_telemetry 
-         (candidate_id, candidate_name, branch, target_path, pr_number, pr_title, pr_url, commit_sha, path_guard_status, ci_status, ci_run_url, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-        [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, ciRunUrl]
+         (candidate_id, candidate_name, branch, target_path, pr_number, pr_title, pr_url, commit_sha, path_guard_status, ci_status, is_merged, ci_run_url, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, isMerged, ciRunUrl]
       );
     }
 

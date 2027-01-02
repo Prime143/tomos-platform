@@ -674,9 +674,59 @@ async function runTestSuite() {
 
           const pr9Rows = await db.all("SELECT * FROM pipeline_telemetry WHERE commit_sha = '79cffbd'");
           assert.strictEqual(pr9Rows.length, 1);
-          assert.strictEqual(pr9Rows[0].path_guard_status, 'passed');
-          assert.strictEqual(pr9Rows[0].ci_status, 'passed');
+          // Even when CI checks succeed on an OPEN PR, it MUST stay pending/unmerged (is_merged=0) until merged
+          assert.strictEqual(pr9Rows[0].is_merged, 0);
+          assert.strictEqual(pr9Rows[0].path_guard_status, 'pending');
+          assert.strictEqual(pr9Rows[0].ci_status, 'pending');
           assert(pr9Rows[0].pr_title.includes('feat(docker)'));
+
+          // Closing PR #9 without merging marks it failed (0 credit)
+          const pr9ClosedUnmerged = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'pull_request' },
+            body: JSON.stringify({
+              action: 'closed',
+              number: 9,
+              repository: { full_name: 'Prime143/tomos-swarm-sec' },
+              sender: { login: 'Prime143' },
+              pull_request: {
+                number: 9,
+                title: 'feat(docker): harden ABI-pinned Distroless nonroot gateway sidecar',
+                merged: false,
+                user: { login: 'Kaif2470' },
+                head: { ref: 'feat/dockerfile-gateway', sha: '79cffbdb5e0442662dae01ac0545d549693a2a11' }
+              }
+            })
+          });
+          assert.strictEqual(pr9ClosedUnmerged.status, 202);
+          const pr9AfterClose = await db.get("SELECT * FROM pipeline_telemetry WHERE commit_sha = '79cffbd'");
+          assert.strictEqual(pr9AfterClose.is_merged, 0);
+          assert.strictEqual(pr9AfterClose.ci_status, 'failed');
+          assert.strictEqual(pr9AfterClose.path_guard_status, 'failed');
+
+          // Only when a PR is closed with merged=true does it become passed + is_merged=1
+          const pr9Merged = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'pull_request' },
+            body: JSON.stringify({
+              action: 'closed',
+              number: 9,
+              repository: { full_name: 'Prime143/tomos-swarm-sec' },
+              sender: { login: 'Prime143' },
+              pull_request: {
+                number: 9,
+                title: 'feat(docker): harden ABI-pinned Distroless nonroot gateway sidecar',
+                merged: true,
+                user: { login: 'Kaif2470' },
+                head: { ref: 'feat/dockerfile-gateway', sha: '79cffbdb5e0442662dae01ac0545d549693a2a11' }
+              }
+            })
+          });
+          assert.strictEqual(pr9Merged.status, 202);
+          const pr9AfterMerge = await db.get("SELECT * FROM pipeline_telemetry WHERE commit_sha = '79cffbd'");
+          assert.strictEqual(pr9AfterMerge.is_merged, 1);
+          assert.strictEqual(pr9AfterMerge.ci_status, 'passed');
+          assert.strictEqual(pr9AfterMerge.path_guard_status, 'passed');
 
           // Verify Issue #5 upserts cleanly to passed/passed and empty webhook never inserts dummy pending HEAD row
           const iss5Close = await fetch(base + '/api/webhooks/github', {
