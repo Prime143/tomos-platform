@@ -3722,12 +3722,29 @@
 
     function renderAuditTrailTable() {
       const q = (document.getElementById('auditSearchInput')?.value || '').toLowerCase().trim();
+      const formatActor = (a, parsedDetails) => {
+        const isLeadAction = String(a.event_type || '').startsWith('ADMIN_') || a.event_type === 'TASK_REVIEW_DECISION' || Boolean(parsedDetails && parsedDetails.reviewedBy);
+        const leadActor = (parsedDetails && (parsedDetails.reviewedBy || parsedDetails.actor))
+          ? String(parsedDetails.reviewedBy || parsedDetails.actor)
+          : (isLeadAction ? 'Vijay Bhagwat Ukande (@Prime143)' : '');
+        if (a.candidate_name && leadActor) return `${leadActor} -> ${a.candidate_name} (#${a.candidate_id})`;
+        if (a.candidate_name) return `${a.candidate_name} (#${a.candidate_id})`;
+        if (leadActor) return leadActor;
+        return a.candidate_id ? `#${a.candidate_id}` : 'System / Admin';
+      };
+      const parseDetailsObj = (rawDetails) => {
+        try {
+          return typeof rawDetails === 'string' && rawDetails.trim().startsWith('{') ? JSON.parse(rawDetails) : (typeof rawDetails === 'object' ? rawDetails : null);
+        } catch (_) { return null; }
+      };
+
       let list = cachedAuditTrail;
       if (q) {
         list = list.filter(a => {
           const evt = (a.event_type || '').toLowerCase();
-          const cand = `${a.candidate_name || ''} ${a.candidate_id ? '#' + a.candidate_id : 'system'}`.toLowerCase();
           const rawDetails = a.details !== undefined ? a.details : (a.metadata || '');
+          const parsedDetails = parseDetailsObj(rawDetails);
+          const cand = formatActor(a, parsedDetails).toLowerCase();
           const meta = (typeof rawDetails === 'string' ? rawDetails : JSON.stringify(rawDetails || '')).toLowerCase();
           return evt.includes(q) || cand.includes(q) || meta.includes(q);
         });
@@ -3743,15 +3760,8 @@
       tbody.innerHTML = list.map(a => {
         const ts = a.timestamp || a.created_at;
         const rawDetails = a.details !== undefined && a.details !== null ? a.details : (a.metadata || '—');
-        let parsedDetails = null;
-        try {
-          parsedDetails = typeof rawDetails === 'string' && rawDetails.trim().startsWith('{') ? JSON.parse(rawDetails) : (typeof rawDetails === 'object' ? rawDetails : null);
-        } catch (_) { }
-        const actor = a.candidate_name
-          ? `${escapeHtml(a.candidate_name)} (#${a.candidate_id})`
-          : (parsedDetails && parsedDetails.actor
-            ? escapeHtml(parsedDetails.actor)
-            : (a.candidate_id ? `#${a.candidate_id}` : 'System / Admin'));
+        const parsedDetails = parseDetailsObj(rawDetails);
+        const actor = escapeHtml(formatActor(a, parsedDetails)).replace(' -&gt; ', ' &rarr; ');
         const detailsText = typeof rawDetails === 'string' ? rawDetails : JSON.stringify(rawDetails);
         return `
           <tr>
@@ -4284,6 +4294,7 @@
         closeReviewModal();
         loadTasks();
         loadCandidates();
+        loadAuditTrail();
         alert('Deliverable evaluated successfully.');
       } catch (err) { alert(err.message); }
     }

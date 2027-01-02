@@ -1413,6 +1413,7 @@ app.post('/api/tasks', requireAdmin, async (req, res) => {
     ]);
 
     await logAudit(assigned_to || null, 'ADMIN_TASK_CREATED', {
+      actor: 'Vijay Bhagwat Ukande (@Prime143)',
       taskId: result.lastID,
       title: title.trim(),
       deadline,
@@ -1816,6 +1817,7 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
     `, [status, finalScore, finalGrade, rubricStr, feedback !== undefined ? feedback : (task.review_feedback || null), taskId]);
 
     await logAudit(task.assigned_to, 'TASK_REVIEW_DECISION', {
+      reviewedBy: 'Vijay Bhagwat Ukande (@Prime143)',
       taskId,
       status,
       score: finalScore,

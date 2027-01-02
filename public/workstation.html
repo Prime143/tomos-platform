@@ -2304,8 +2304,12 @@
             </div>
           `;
         } else {
+          const cpScoreBtn = (t.score !== null && t.score !== undefined)
+            ? `<button class="btn btn-secondary btn-sm" onclick="switchTab('scorecard')" title="View Lead checkpoint evaluation">Score (${t.score}/100)</button>`
+            : '';
           actionButtons = `
-            <div style="display:flex; justify-content:flex-end; gap:0.4rem;">
+            <div style="display:flex; justify-content:flex-end; gap:0.4rem; flex-wrap:wrap;">
+              ${cpScoreBtn}
               ${isClocked
               ? `<button class="btn btn-secondary btn-sm" onclick="handleClockOut()">Pause</button>`
               : `<button class="btn btn-primary btn-sm" onclick="handleClockIn(${t.id})">Clock In</button>`
@@ -3136,6 +3140,7 @@
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                   <span style="font-family:var(--font-mono); font-size:16px; font-weight:800; color:var(--text-primary);">${ev.score || 0}/100</span>
                   <span class="badge badge-online">${ev.grade || 'A'}</span>
+                  <span class="badge ${ev.status === 'completed' ? 'badge-online' : 'badge-idle'}">${ev.status === 'completed' ? 'Final Completed' : 'Milestone Checkpoint'}</span>
                 </div>
               </div>
 
