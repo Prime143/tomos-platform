@@ -10,6 +10,7 @@
  */
 
 const express = require('express');
+const compression = require('compression');
 const cors = require('cors');
 const crypto = require('crypto');
 const path = require('path');
@@ -169,6 +170,7 @@ function csvEscape(val) {
 // Security & Ingress Middlewares
 // ============================================================================
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || null;
+app.use(compression({ threshold: 1024 }));
 app.use(cors({
   origin: ALLOWED_ORIGIN ? ALLOWED_ORIGIN : true,
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
@@ -220,7 +222,17 @@ app.use((req, res, next) => {
     }
   })(req, res, next);
 });
-app.use(express.static(path.join(__dirname, 'public'), { index: false }));
+app.use(express.static(path.join(__dirname, 'public'), {
+  index: false,
+  setHeaders: (res, filePath) => {
+    const ext = path.extname(filePath).toLowerCase();
+    if (['.png', '.jpg', '.jpeg', '.ico', '.webp', '.svg', '.woff2'].includes(ext)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+    } else if (ext === '.js' || ext === '.css') {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+    }
+  }
+}));
 
 app.get('/uploads/tasks/:filename', async (req, res) => {
   try {
@@ -348,9 +360,10 @@ app.use((req, res, next) => {
 // ============================================================================
 app.get('/api/health', async (req, res) => {
   try {
-    await runSessionSweep();
-    const activeCandidates = await get('SELECT COUNT(*) AS online_count FROM candidates WHERE is_online = 1');
-    const openTasks = await get("SELECT COUNT(*) AS open_count FROM tasks WHERE status IN ('pending', 'in_progress')");
+    const [activeCandidates, openTasks] = await Promise.all([
+      get('SELECT COUNT(*) AS online_count FROM candidates WHERE is_online = 1'),
+      get("SELECT COUNT(*) AS open_count FROM tasks WHERE status IN ('pending', 'in_progress')")
+    ]);
 
     res.json({
       status: 'UP',
@@ -3139,59 +3152,99 @@ app.post('/api/admin/sweeper/trigger', requireAdmin, async (req, res) => {
  */
 app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
   try {
-    await runSessionSweep();
-    const candidates = await all(`
-      SELECT 
-        c.id, c.name, c.role, c.governance_status, c.exit_reason, c.exit_timestamp,
-        c.do326a_track, c.target_repo_path, c.github_username, c.failsafe_active,
-        CASE WHEN c.is_online = 1 AND EXISTS (
-          SELECT 1 FROM activity_logs al_live
-          WHERE al_live.candidate_id = c.id
-            AND al_live.status = 'active'
-            AND (strftime('%s', 'now') - strftime('%s', al_live.last_heartbeat)) <= (
-              CASE WHEN al_live.active_task_id IS NOT NULL THEN 14400 ELSE 180 END
-            )
-        ) THEN 1 ELSE 0 END AS is_online,
-        c.access_token, c.default_token, c.custom_token_set, c.token_entropy_score,
-        COALESCE(SUM(al.active_seconds), 0) AS total_active_seconds,
-        COALESCE(SUM(al.idle_seconds), 0) AS idle_seconds
-      FROM candidates c
-      LEFT JOIN activity_logs al ON c.id = al.candidate_id
-      GROUP BY c.id
-      ORDER BY c.id ASC
-    `);
-
-    // Fetch latest pipeline telemetry for each candidate
-    const telemetries = await all(`
-      SELECT pt.* FROM pipeline_telemetry pt
-      INNER JOIN (
-        SELECT candidate_id, MAX(id) as max_id
+    const [
+      candidates,
+      telemetries,
+      taskRows,
+      prStatRows,
+      activeTasks,
+      workLogs,
+      workLogCounts
+    ] = await Promise.all([
+      all(`
+        SELECT 
+          c.id, c.name, c.role, c.governance_status, c.exit_reason, c.exit_timestamp,
+          c.do326a_track, c.target_repo_path, c.github_username, c.failsafe_active,
+          CASE WHEN c.is_online = 1 AND EXISTS (
+            SELECT 1 FROM activity_logs al_live
+            WHERE al_live.candidate_id = c.id
+              AND al_live.status = 'active'
+              AND (strftime('%s', 'now') - strftime('%s', al_live.last_heartbeat)) <= (
+                CASE WHEN al_live.active_task_id IS NOT NULL THEN 14400 ELSE 180 END
+              )
+          ) THEN 1 ELSE 0 END AS is_online,
+          c.access_token, c.default_token, c.custom_token_set, c.token_entropy_score,
+          COALESCE(SUM(al.active_seconds), 0) AS total_active_seconds,
+          COALESCE(SUM(al.idle_seconds), 0) AS idle_seconds
+        FROM candidates c
+        LEFT JOIN activity_logs al ON c.id = al.candidate_id
+        GROUP BY c.id
+        ORDER BY c.id ASC
+      `),
+      all(`
+        SELECT pt.* FROM pipeline_telemetry pt
+        INNER JOIN (
+          SELECT candidate_id, MAX(id) as max_id
+          FROM pipeline_telemetry
+          GROUP BY candidate_id
+        ) latest ON pt.id = latest.max_id
+      `),
+      all(`
+        SELECT 
+          assigned_to,
+          COUNT(*) AS total_tasks,
+          SUM(CASE WHEN status = 'pending' AND (deadline IS NULL OR datetime(deadline) >= datetime('now')) THEN 1 ELSE 0 END) AS pending_count,
+          SUM(CASE WHEN status = 'in_progress' AND (deadline IS NULL OR datetime(deadline) >= datetime('now')) THEN 1 ELSE 0 END) AS in_progress_count,
+          SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END) AS submitted_count,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
+          SUM(CASE WHEN status = 'overdue' OR (status != 'completed' AND datetime(deadline) < datetime('now')) THEN 1 ELSE 0 END) AS overdue_count,
+          SUM(CASE WHEN score IS NOT NULL THEN 1 ELSE 0 END) AS scored_count,
+          AVG(CASE WHEN score IS NOT NULL THEN score ELSE NULL END) AS avg_score,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS on_time_count
+        FROM tasks
+        WHERE assigned_to IS NOT NULL AND COALESCE(is_archived, 0) = 0
+        GROUP BY assigned_to
+      `),
+      all(`
+        SELECT
+          candidate_id,
+          COUNT(*) AS pr_total,
+          SUM(CASE WHEN path_guard_status = 'passed' AND ci_status = 'passed' THEN 1 ELSE 0 END) AS pr_passed
         FROM pipeline_telemetry
+        WHERE candidate_id IS NOT NULL
         GROUP BY candidate_id
-      ) latest ON pt.id = latest.max_id
-    `);
+      `),
+      all(`
+        SELECT t.id, t.assigned_to, t.title, t.status, t.deadline
+        FROM tasks t
+        WHERE t.assigned_to IS NOT NULL AND COALESCE(t.is_archived, 0) = 0 AND t.status IN ('in_progress', 'pending', 'submitted', 'overdue')
+        ORDER BY 
+          CASE 
+            WHEN t.status = 'in_progress' THEN 1
+            WHEN t.status = 'overdue' THEN 2
+            WHEN t.status = 'submitted' THEN 3
+            WHEN t.status = 'pending' THEN 4
+            ELSE 5
+          END,
+          t.id DESC
+      `),
+      all(`
+        SELECT wl.candidate_id, wl.message, wl.created_at
+        FROM work_logs wl
+        INNER JOIN (
+          SELECT candidate_id, MAX(id) AS max_id FROM work_logs GROUP BY candidate_id
+        ) latest_wl ON wl.id = latest_wl.max_id
+      `),
+      all(`
+        SELECT candidate_id, COUNT(*) AS cnt FROM work_logs GROUP BY candidate_id
+      `)
+    ]);
+
     const telemetryMap = {};
     telemetries.forEach(t => {
       telemetryMap[t.candidate_id] = t;
     });
 
-    // Fetch dynamic live task & accuracy metrics for each candidate (excluding archived tasks)
-    const taskRows = await all(`
-      SELECT 
-        assigned_to,
-        COUNT(*) AS total_tasks,
-        SUM(CASE WHEN status = 'pending' AND (deadline IS NULL OR datetime(deadline) >= datetime('now')) THEN 1 ELSE 0 END) AS pending_count,
-        SUM(CASE WHEN status = 'in_progress' AND (deadline IS NULL OR datetime(deadline) >= datetime('now')) THEN 1 ELSE 0 END) AS in_progress_count,
-        SUM(CASE WHEN status = 'submitted' THEN 1 ELSE 0 END) AS submitted_count,
-        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_count,
-        SUM(CASE WHEN status = 'overdue' OR (status != 'completed' AND datetime(deadline) < datetime('now')) THEN 1 ELSE 0 END) AS overdue_count,
-        SUM(CASE WHEN score IS NOT NULL THEN 1 ELSE 0 END) AS scored_count,
-        AVG(CASE WHEN score IS NOT NULL THEN score ELSE NULL END) AS avg_score,
-        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS on_time_count
-      FROM tasks
-      WHERE assigned_to IS NOT NULL AND COALESCE(is_archived, 0) = 0
-      GROUP BY assigned_to
-    `);
     const taskMap = {};
     taskRows.forEach(r => {
       taskMap[r.assigned_to] = {
@@ -3207,16 +3260,6 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       };
     });
 
-    // Fetch PR / CI pass ratio per candidate
-    const prStatRows = await all(`
-      SELECT
-        candidate_id,
-        COUNT(*) AS pr_total,
-        SUM(CASE WHEN path_guard_status = 'passed' AND ci_status = 'passed' THEN 1 ELSE 0 END) AS pr_passed
-      FROM pipeline_telemetry
-      WHERE candidate_id IS NOT NULL
-      GROUP BY candidate_id
-    `);
     const prStatsMap = {};
     prStatRows.forEach(r => {
       prStatsMap[r.candidate_id] = {
@@ -3225,21 +3268,6 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       };
     });
 
-    // Fetch active / primary task for each candidate
-    const activeTasks = await all(`
-      SELECT t.id, t.assigned_to, t.title, t.status, t.deadline
-      FROM tasks t
-      WHERE t.assigned_to IS NOT NULL AND COALESCE(t.is_archived, 0) = 0 AND t.status IN ('in_progress', 'pending', 'submitted', 'overdue')
-      ORDER BY 
-        CASE 
-          WHEN t.status = 'in_progress' THEN 1
-          WHEN t.status = 'overdue' THEN 2
-          WHEN t.status = 'submitted' THEN 3
-          WHEN t.status = 'pending' THEN 4
-          ELSE 5
-        END,
-        t.id DESC
-    `);
     const activeTaskMap = {};
     activeTasks.forEach(at => {
       if (!activeTaskMap[at.assigned_to]) {
@@ -3247,22 +3275,11 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       }
     });
 
-    // Fetch latest work log & checkpoint counts for each candidate
-    const workLogs = await all(`
-      SELECT wl.candidate_id, wl.message, wl.created_at
-      FROM work_logs wl
-      INNER JOIN (
-        SELECT candidate_id, MAX(id) AS max_id FROM work_logs GROUP BY candidate_id
-      ) latest_wl ON wl.id = latest_wl.max_id
-    `);
     const workLogMap = {};
     workLogs.forEach(w => {
       workLogMap[w.candidate_id] = w;
     });
 
-    const workLogCounts = await all(`
-      SELECT candidate_id, COUNT(*) AS cnt FROM work_logs GROUP BY candidate_id
-    `);
     const workLogCountMap = {};
     workLogCounts.forEach(w => {
       workLogCountMap[w.candidate_id] = Number(w.cnt || 0);
@@ -4190,12 +4207,12 @@ app.post('/api/webhooks/github', async (req, res) => {
 // Public Corporate Identity & Legal / Compliance Routes
 // ============================================================================
 app.get('/api/public/company-profile', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'public, max-age=60');
   res.json(getCompanyProfile());
 });
 
 app.get('/api/public/roadmap', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', 'public, max-age=60');
   res.json(getProgramRoadmap());
 });
 

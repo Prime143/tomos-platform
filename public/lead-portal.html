@@ -2333,9 +2333,9 @@
         loadAllData();
       }
 
-      // Auto-refresh data every 30 seconds
+      // Auto-refresh data every 30 seconds (skip if tab is hidden in background)
       setInterval(() => {
-        if (ADMIN_KEY) loadAllData();
+        if (ADMIN_KEY && !document.hidden) loadAllData();
       }, 30000);
     });
 
@@ -2484,17 +2484,19 @@
     }
 
     async function loadAllData() {
-      loadHealth();
-      await loadCandidates();
-      await loadFailsafe();
-      await loadPipeline();
-      await loadTasks();
-      await loadTickets();
-      await loadWorkStream();
-      await loadAuditTrail();
-      await loadPublicDocuments();
-      await loadVisitorsData();
-      loadSprintProgramContext();
+      await Promise.allSettled([
+        loadHealth(),
+        loadCandidates(),
+        loadFailsafe(),
+        loadPipeline(),
+        loadTasks(),
+        loadTickets(),
+        loadWorkStream(),
+        loadAuditTrail(),
+        loadPublicDocuments(),
+        loadVisitorsData(),
+        loadSprintProgramContext()
+      ]);
     }
 
     async function loadSprintProgramContext() {

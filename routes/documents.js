@@ -179,21 +179,35 @@ function createPublicDocumentsRouter({
 }) {
   const router = express.Router();
   const docsDir = resolvePublicDocsDir(storageDir);
+  let publicDocsCache = null;
+  let publicDocsCacheAt = 0;
+  const PUBLIC_DOCS_CACHE_TTL_MS = 15 * 1000;
+
+  function invalidatePublicDocsCache() {
+    publicDocsCache = null;
+    publicDocsCacheAt = 0;
+  }
 
   // Visitor: List published documentation only (never drafts, stored_filename, file_data_b64, or internal telemetry)
   router.get('/api/public/documents', async (req, res) => {
     try {
-      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Cache-Control', 'public, max-age=15');
+      if (publicDocsCache && (Date.now() - publicDocsCacheAt) < PUBLIC_DOCS_CACHE_TTL_MS) {
+        return res.json(publicDocsCache);
+      }
       const rows = await all(
         `SELECT id, title, category, summary, version, file_name, file_size, mime_type, sha256_hash, redaction_note, download_count, published_at, created_at
          FROM public_documents
          WHERE is_published = 1
          ORDER BY id DESC`
       );
-      res.json({
+      const payload = {
         total: rows.length,
         documents: rows.map(serializePublicDoc)
-      });
+      };
+      publicDocsCache = payload;
+      publicDocsCacheAt = Date.now();
+      res.json(payload);
     } catch (err) {
       console.error('[ERROR] [PublicDocs::List]', err.message);
       res.status(500).json({ error: 'Internal Server Error', message: 'Failed to load public documentation.' });
@@ -251,6 +265,7 @@ function createPublicDocumentsRouter({
       }
 
       await run('UPDATE public_documents SET download_count = download_count + 1 WHERE id = ?', [doc.id]);
+      invalidatePublicDocsCache();
       if (visitorsTracker && !isAdminCall) {
         visitorsTracker.recordVisitIfHuman(req, `download:${doc.id}`, { docId: doc.id }).catch(() => {});
       }
@@ -405,6 +420,7 @@ function createPublicDocumentsRouter({
          FROM public_documents WHERE id = ?`,
         [ins.lastID]
       );
+      invalidatePublicDocsCache();
       res.status(201).json({
         success: true,
         redactions_applied: scan.redactionsApplied,
@@ -454,6 +470,7 @@ function createPublicDocumentsRouter({
       });
 
       const updated = await get('SELECT * FROM public_documents WHERE id = ?', [docId]);
+      invalidatePublicDocsCache();
       res.json({
         success: true,
         document: { ...serializePublicDoc(updated), is_published: updated.is_published === 1 ? 1 : 0 }
@@ -479,6 +496,7 @@ function createPublicDocumentsRouter({
       }
 
       await run('DELETE FROM public_documents WHERE id = ?', [docId]);
+      invalidatePublicDocsCache();
       await logAudit(null, 'ADMIN_PUBLIC_DOC_DELETED', { docId, title: existing.title });
 
       res.json({ success: true, deleted_id: docId, message: `Document "${existing.title}" deleted.` });

@@ -292,7 +292,7 @@ function createVisitorsTracker({ get, all, run, logAudit }) {
               [geo.country, geo.city, geo.region, geo.org_network, geo.asn, geo.isp_domain, geo.timezone_geo, resolvedType, ins.lastID]
             );
           })
-          .catch(() => {});
+          .catch(() => { });
       }
 
       return ins.lastID;
@@ -471,7 +471,7 @@ function createVisitorsTracker({ get, all, run, logAudit }) {
                 [geo.country, geo.org_network, ins.lastID]
               );
             })
-            .catch(() => {});
+            .catch(() => { });
         }
 
         await logAudit(null, 'VISITOR_EVALUATOR_CHECKIN', {
@@ -498,15 +498,25 @@ function createVisitorsTracker({ get, all, run, logAudit }) {
     // Admin: Retrieve website traffic split into Real Human Visitors vs Bots/Cloud Scanners, plus leads
     router.get('/api/admin/visitors', requireAdmin, async (req, res) => {
       try {
-        const allRawVisits = await all(
-          `SELECT id, path, referrer, referrer_source, ip_hash, country, city, region, org_network,
-                  device_type, browser, traffic_type, js_verified, os_name, asn, isp_domain,
-                  timezone_geo, timezone_client, language, screen_res, time_on_page_sec,
-                  scroll_depth_pct, utm_campaign, session_visitor_id, actions_clicked, doc_id, lead_id, created_at
-           FROM site_visits
-           ORDER BY id DESC
-           LIMIT 500`
-        );
+        const [allRawVisits, totalLeadsRow, leads, checkinMode] = await Promise.all([
+          all(
+            `SELECT id, path, referrer, referrer_source, ip_hash, country, city, region, org_network,
+                    device_type, browser, traffic_type, js_verified, os_name, asn, isp_domain,
+                    timezone_geo, timezone_client, language, screen_res, time_on_page_sec,
+                    scroll_depth_pct, utm_campaign, session_visitor_id, actions_clicked, doc_id, lead_id, created_at
+             FROM site_visits
+             ORDER BY id DESC
+             LIMIT 500`
+          ),
+          get('SELECT COUNT(*) AS cnt FROM visitor_leads'),
+          all(
+            `SELECT id, name, organization, role, email, purpose, doc_id, doc_title, country, org_network, referrer_source, created_at
+             FROM visitor_leads
+             ORDER BY id DESC
+             LIMIT 80`
+          ),
+          getCheckinMode()
+        ]);
 
         const hitsByIp = new Map();
         const pagesByKey = new Map();
@@ -563,15 +573,6 @@ function createVisitorsTracker({ get, all, run, logAudit }) {
         }
         const topSources = [...sourceMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([source, visits]) => ({ source, visits }));
         const topCountries = [...countryMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([country, visits]) => ({ country, visits }));
-
-        const totalLeadsRow = await get('SELECT COUNT(*) AS cnt FROM visitor_leads');
-        const leads = await all(
-          `SELECT id, name, organization, role, email, purpose, doc_id, doc_title, country, org_network, referrer_source, created_at
-           FROM visitor_leads
-           ORDER BY id DESC
-           LIMIT 80`
-        );
-        const checkinMode = await getCheckinMode();
 
         res.json({
           summary: {

@@ -26,6 +26,9 @@ function isEligibleAutoSyncVideo(videoId, publishedAt) {
 
 let lastSyncAttemptAt = 0;
 let inFlightSync = null;
+let cachedLiveCatalog = null;
+let cachedLiveCatalogAt = 0;
+const CATALOG_CACHE_TTL_MS = 30 * 1000;
 
 function decodeXmlEntities(str) {
   return String(str || '')
@@ -140,6 +143,10 @@ async function persistSyncedVideos(entries) {
     if (!CURATED_IDS.has(v.id)) insertedOrUpdated++;
   }
 
+  if (insertedOrUpdated > 0) {
+    cachedLiveCatalog = null;
+    cachedLiveCatalogAt = 0;
+  }
   return insertedOrUpdated;
 }
 
@@ -193,6 +200,10 @@ async function getLiveVideoCatalog({ allowRemoteSync = true } = {}) {
     await syncYoutubeFeed();
   }
 
+  if (cachedLiveCatalog && (Date.now() - cachedLiveCatalogAt) < CATALOG_CACHE_TTL_MS) {
+    return cachedLiveCatalog;
+  }
+
   const baseCatalog = getPublicVideoCatalog();
   let dbRows = [];
   try {
@@ -234,7 +245,7 @@ async function getLiveVideoCatalog({ allowRemoteSync = true } = {}) {
   const cyberforgeSorted = combined.filter((v) => v.era !== 'tomos').sort(sortByPublishedDesc);
   const mergedVideos = [...tomosSorted, ...cyberforgeSorted];
 
-  return {
+  const catalogResult = {
     channel: baseCatalog.channel,
     totalCount: mergedVideos.length,
     tomosCount: tomosSorted.length,
@@ -242,6 +253,9 @@ async function getLiveVideoCatalog({ allowRemoteSync = true } = {}) {
     autoSyncedCount: newUploads.length,
     videos: mergedVideos
   };
+  cachedLiveCatalog = catalogResult;
+  cachedLiveCatalogAt = Date.now();
+  return catalogResult;
 }
 
 module.exports = {
