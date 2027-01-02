@@ -3904,10 +3904,10 @@ app.post('/api/candidate/voluntary-exit', requireCandidate, async (req, res) => 
  */
 function normalizePipelineStatus(raw, fallback = 'pending') {
   const val = String(raw || '').trim().toLowerCase();
-  if (['passed', 'pass', 'success', 'passing', 'verified'].includes(val)) return 'passed';
-  if (['failed', 'fail', 'failure', 'error', 'timed_out', 'cancelled'].includes(val)) return 'failed';
-  if (['running', 'in_progress', 'queued', 'active'].includes(val)) return 'running';
-  if (['pending', 'waiting'].includes(val)) return 'pending';
+  if (['passed', 'pass', 'success', 'passing', 'verified', 'neutral', 'skipped'].includes(val)) return 'passed';
+  if (['failed', 'fail', 'failure', 'error', 'timed_out', 'cancelled', 'stale'].includes(val)) return 'failed';
+  if (['running', 'in_progress', 'active'].includes(val)) return 'running';
+  if (['pending', 'waiting', 'queued', 'requested', 'action_required'].includes(val)) return 'pending';
   return fallback;
 }
 
@@ -4025,6 +4025,7 @@ app.post('/api/webhooks/github', async (req, res) => {
     let ciStatus = 'pending';
     let ciRunUrl = null;
     let auditEventType = 'GITHUB_WEBHOOK_INGESTED';
+    let existingPipelineId = null;
 
     if (event === 'push' || (body.ref && (body.head_commit || Array.isArray(body.commits)))) {
       auditEventType = 'GITHUB_PUSH_INGESTED';
@@ -4069,14 +4070,21 @@ app.post('/api/webhooks/github', async (req, res) => {
       targetPath = resolved.targetPath ? `${repoShort}: ${resolved.targetPath}` : `${repoShort} (${branch})`;
 
       if (body.action === 'opened' || body.action === 'reopened' || body.action === 'synchronize') {
-        ciStatus = normalizePipelineStatus(body.ci_status, 'running');
-        pathGuardStatus = normalizePipelineStatus(body.path_guard_status, 'running');
+        ciStatus = normalizePipelineStatus(body.ci_status, 'pending');
+        pathGuardStatus = normalizePipelineStatus(body.path_guard_status, 'pending');
       } else if (body.action === 'closed') {
         ciStatus = body.pull_request.merged ? 'passed' : normalizePipelineStatus(body.ci_status, 'failed');
         pathGuardStatus = body.pull_request.merged ? 'passed' : normalizePipelineStatus(body.path_guard_status, 'pending');
       } else {
         ciStatus = normalizePipelineStatus(body.ci_status, 'pending');
         pathGuardStatus = normalizePipelineStatus(body.path_guard_status, 'pending');
+      }
+      if (prNumber) {
+        const existingPrRow = await get(
+          'SELECT id FROM pipeline_telemetry WHERE pr_number = ? AND branch = ? ORDER BY id DESC LIMIT 1',
+          [prNumber, branch]
+        );
+        if (existingPrRow) existingPipelineId = existingPrRow.id;
       }
     } else if (body.issue) {
       auditEventType = 'GITHUB_ISSUE_INGESTED';
@@ -4095,10 +4103,12 @@ app.post('/api/webhooks/github', async (req, res) => {
     } else if (body.check_run || body.workflow_run) {
       auditEventType = 'GITHUB_CI_CHECK_INGESTED';
       const runObj = body.check_run || body.workflow_run;
-      ciStatus = normalizePipelineStatus(runObj.conclusion || runObj.status, 'running');
+      const checkName = String(runObj.name || 'CI Check Run');
+      const runStatus = normalizePipelineStatus(runObj.conclusion || runObj.status, 'pending');
+      const isPathGuardCheck = /path[-_\s]?guard|blast|boundary|lane/i.test(checkName);
       commitSha = runObj.head_sha ? runObj.head_sha.substring(0, 7) : 'HEAD';
       ciRunUrl = runObj.html_url || null;
-      prTitle = `[${repoShort}] ${runObj.name || 'CI Check Run'}`;
+      prTitle = `[${repoShort}] ${checkName}`;
       branch = runObj.head_branch || branch;
 
       if (Array.isArray(runObj.pull_requests) && runObj.pull_requests.length > 0) {
@@ -4108,29 +4118,33 @@ app.post('/api/webhooks/github', async (req, res) => {
         }
       }
 
-      const prevRow = commitSha !== 'HEAD'
+      let prevRow = commitSha !== 'HEAD'
         ? await get('SELECT * FROM pipeline_telemetry WHERE commit_sha = ? ORDER BY id DESC LIMIT 1', [commitSha])
         : null;
+      if (!prevRow && prNumber) {
+        prevRow = await get('SELECT * FROM pipeline_telemetry WHERE pr_number = ? ORDER BY id DESC LIMIT 1', [prNumber]);
+      }
 
       if (prevRow) {
+        existingPipelineId = prevRow.id;
         candidateId = prevRow.candidate_id;
         candidateName = prevRow.candidate_name;
         actorLabel = prevRow.candidate_name;
         targetPath = prevRow.target_path || targetPath;
         prNumber = prNumber || prevRow.pr_number;
+        prTitle = prevRow.pr_title || prTitle;
         prUrl = prevRow.pr_url || prUrl;
         branch = prevRow.branch || branch;
-        pathGuardStatus = prevRow.path_guard_status || 'pending';
+        pathGuardStatus = isPathGuardCheck ? runStatus : (prevRow.path_guard_status || 'pending');
+        ciStatus = isPathGuardCheck ? (prevRow.ci_status || 'pending') : runStatus;
       } else {
         const senderLogin = runObj.actor?.login || body.sender?.login || '';
         const resolved = await resolveGithubActor(senderLogin, branch);
         candidateId = resolved.candidateId;
         candidateName = resolved.candidateName;
         actorLabel = resolved.actorLabel;
-      }
-
-      if (/path[-_\s]?guard|blast|boundary|lane/i.test(prTitle)) {
-        pathGuardStatus = ciStatus;
+        pathGuardStatus = isPathGuardCheck ? runStatus : 'pending';
+        ciStatus = isPathGuardCheck ? 'pending' : runStatus;
       }
     } else if (body.candidate_id || body.github_username || body.actor) {
       if (body.candidate_id) {
@@ -4166,12 +4180,22 @@ app.post('/api/webhooks/github', async (req, res) => {
       ciRunUrl = null;
     }
 
-    await run(
-      `INSERT INTO pipeline_telemetry 
-       (candidate_id, candidate_name, branch, target_path, pr_number, pr_title, pr_url, commit_sha, path_guard_status, ci_status, ci_run_url, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-      [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, ciRunUrl]
-    );
+    if (existingPipelineId) {
+      await run(
+        `UPDATE pipeline_telemetry
+         SET candidate_id = ?, candidate_name = ?, branch = ?, target_path = ?, pr_number = ?, pr_title = ?, pr_url = ?, commit_sha = ?,
+             path_guard_status = ?, ci_status = ?, ci_run_url = COALESCE(?, ci_run_url), updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, ciRunUrl, existingPipelineId]
+      );
+    } else {
+      await run(
+        `INSERT INTO pipeline_telemetry 
+         (candidate_id, candidate_name, branch, target_path, pr_number, pr_title, pr_url, commit_sha, path_guard_status, ci_status, ci_run_url, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+        [candidateId, candidateName, branch, targetPath, prNumber, prTitle, prUrl, commitSha, pathGuardStatus, ciStatus, ciRunUrl]
+      );
+    }
 
     await logAudit(candidateId, auditEventType, {
       repo: repoFullName,

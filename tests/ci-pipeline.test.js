@@ -600,6 +600,83 @@ async function runTestSuite() {
           const pipeRow = await db.get("SELECT * FROM pipeline_telemetry WHERE commit_sha = '51f612e' ORDER BY id DESC LIMIT 1");
           assert(pipeRow && pipeRow.candidate_name.includes('Prime143'));
 
+          // 4b. Verify PR + check_run / workflow_run lifecycle upserts 1 row and handles action_required -> passed
+          const pr9Open = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'pull_request' },
+            body: JSON.stringify({
+              action: 'opened',
+              number: 9,
+              repository: { full_name: 'Prime143/tomos-swarm-sec', html_url: 'https://github.com/Prime143/tomos-swarm-sec' },
+              sender: { login: 'Kaif2470' },
+              pull_request: {
+                number: 9,
+                title: 'feat(docker): harden ABI-pinned Distroless nonroot gateway sidecar',
+                html_url: 'https://github.com/Prime143/tomos-swarm-sec/pull/9',
+                user: { login: 'Kaif2470' },
+                head: { ref: 'feat/dockerfile-gateway', sha: '79cffbdb5e0442662dae01ac0545d549693a2a11' }
+              }
+            })
+          });
+          assert.strictEqual(pr9Open.status, 202);
+
+          const crActionReq = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'check_run' },
+            body: JSON.stringify({
+              action: 'completed',
+              repository: { full_name: 'Prime143/tomos-swarm-sec' },
+              check_run: {
+                name: 'TOMOS Corporation DO-326A Lane Guard',
+                status: 'completed',
+                conclusion: 'action_required',
+                head_sha: '79cffbdb5e0442662dae01ac0545d549693a2a11',
+                head_branch: 'feat/dockerfile-gateway'
+              }
+            })
+          });
+          assert.strictEqual(crActionReq.status, 202);
+
+          const crPathPass = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'check_run' },
+            body: JSON.stringify({
+              action: 'completed',
+              repository: { full_name: 'Prime143/tomos-swarm-sec' },
+              check_run: {
+                name: 'TOMOS Corporation DO-326A Lane Guard',
+                status: 'completed',
+                conclusion: 'success',
+                head_sha: '79cffbdb5e0442662dae01ac0545d549693a2a11',
+                head_branch: 'feat/dockerfile-gateway'
+              }
+            })
+          });
+          assert.strictEqual(crPathPass.status, 202);
+
+          const wrCiPass = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'workflow_run' },
+            body: JSON.stringify({
+              action: 'completed',
+              repository: { full_name: 'Prime143/tomos-swarm-sec' },
+              workflow_run: {
+                name: 'TOMOS CI Quality, Typing & Pytest Gate',
+                status: 'completed',
+                conclusion: 'success',
+                head_sha: '79cffbdb5e0442662dae01ac0545d549693a2a11',
+                head_branch: 'feat/dockerfile-gateway'
+              }
+            })
+          });
+          assert.strictEqual(wrCiPass.status, 202);
+
+          const pr9Rows = await db.all("SELECT * FROM pipeline_telemetry WHERE commit_sha = '79cffbd'");
+          assert.strictEqual(pr9Rows.length, 1);
+          assert.strictEqual(pr9Rows[0].path_guard_status, 'passed');
+          assert.strictEqual(pr9Rows[0].ci_status, 'passed');
+          assert(pr9Rows[0].pr_title.includes('feat(docker)'));
+
           // 5. Verify YouTube RSS Atom Auto-Sync & DB Persistence (/api/public/videos)
           const { parseYoutubeAtomFeed, persistSyncedVideos } = require('./services/youtube-sync');
           const sampleAtomXml = [
