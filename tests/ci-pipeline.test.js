@@ -744,7 +744,30 @@ async function runTestSuite() {
           assert.strictEqual(cpReview2Json.task.grade, 'A');
           assert.strictEqual(cpReview2Json.milestone_evaluations.length, 2);
 
-          // Simulate yesterday (1 completed IST day ago) with only 1.0h (3600s) logged vs 2.0h cap -> -2 pts penalty
+          // Lead can edit an existing milestone while task is in_progress (84 -> 90, avg becomes 91 A+)
+          const secondEvalId = cpReview2Json.milestone_evaluations[1].id;
+          const cpEditRes = await fetch(base + '/api/tasks/' + taskRow.id + '/review', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-admin-key': process.env.ADMIN_API_KEY
+            },
+            body: JSON.stringify({
+              status: 'in_progress',
+              evaluation_id: secondEvalId,
+              milestone_label: 'Day 5: Adversarial Check (Updated)',
+              score: 90,
+              rubric: { security: 23, quality: 22, arch: 23, time: 22 },
+              feedback: 'Updated milestone score after extra verification.'
+            })
+          });
+          assert.strictEqual(cpEditRes.status, 200);
+          const cpEditJson = await cpEditRes.json();
+          assert.strictEqual(cpEditJson.task.score, 91);
+          assert.strictEqual(cpEditJson.task.grade, 'A+');
+          assert.strictEqual(cpEditJson.milestone_evaluations.length, 2);
+
+          // Simulate yesterday with 1.0h logged vs 2.0h daily target -> advisory warning only, ZERO marks deducted
           await db.run("UPDATE candidates SET created_at = datetime('now', '-2 days') WHERE id = ?", [kaif.id]);
           await db.run("UPDATE tasks SET created_at = datetime('now', '-2 days') WHERE id = ?", [taskRow.id]);
           await db.run(
@@ -762,10 +785,11 @@ async function runTestSuite() {
           });
           assert.strictEqual(scRes.status, 200);
           const scJson = await scRes.json();
-          assert.strictEqual(scJson.raw_cumulative_score, 88);
-          assert.strictEqual(scJson.attendance_deduction, 2);
-          assert.strictEqual(scJson.cumulative_score, 86);
-          assert.strictEqual(scJson.overall_grade, 'A');
+          assert.strictEqual(scJson.raw_cumulative_score, 91);
+          assert.strictEqual(scJson.attendance_deduction, 0);
+          assert.strictEqual(scJson.cumulative_score, 91);
+          assert.strictEqual(scJson.overall_grade, 'A+');
+          assert.strictEqual(scJson.daily_work_summary.missed_days_count, 1);
           assert.strictEqual(scJson.small_evaluations.length, 2);
           const quotaAlerts = await db.all("SELECT id FROM audit_trail WHERE candidate_id = ? AND event_type = 'DAILY_WORK_SHORTFALL_ALERT'", [kaif.id]);
           assert.strictEqual(quotaAlerts.length, 1);
@@ -776,7 +800,28 @@ async function runTestSuite() {
           assert.strictEqual(cohortRes.status, 200);
           const cohortJson = await cohortRes.json();
           const kaifCard = cohortJson.candidates.find((c) => c.id === kaif.id);
-          assert(kaifCard && kaifCard.evaluation.raw_accuracy_pct === 88 && kaifCard.evaluation.attendance_deduction_pts === 2 && kaifCard.evaluation.accuracy_pct === 86);
+          assert(kaifCard && kaifCard.evaluation.raw_accuracy_pct === 91 && kaifCard.evaluation.attendance_deduction_pts === 0 && kaifCard.evaluation.accuracy_pct === 91);
+
+          // Finalize task -> completed -> evaluation MUST become permanently immutable (403 even for Admin)
+          const finalizeRes = await fetch(base + '/api/tasks/' + taskRow.id + '/review', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'x-admin-key': process.env.ADMIN_API_KEY },
+            body: JSON.stringify({ status: 'completed', feedback: 'Sprint 1 complete.' })
+          });
+          assert.strictEqual(finalizeRes.status, 200);
+
+          const lockedReviewRes = await fetch(base + '/api/tasks/' + taskRow.id + '/review', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'x-admin-key': process.env.ADMIN_API_KEY },
+            body: JSON.stringify({ status: 'in_progress', score: 50, feedback: 'Should be rejected' })
+          });
+          assert.strictEqual(lockedReviewRes.status, 403);
+
+          const lockedDelRes = await fetch(base + '/api/tasks/' + taskRow.id + '/evaluations/' + secondEvalId, {
+            method: 'DELETE',
+            headers: { 'x-admin-key': process.env.ADMIN_API_KEY }
+          });
+          assert.strictEqual(lockedDelRes.status, 403);
 
           // 5. Verify YouTube RSS Atom Auto-Sync & DB Persistence (/api/public/videos)
           const { parseYoutubeAtomFeed, persistSyncedVideos } = require('./services/youtube-sync');

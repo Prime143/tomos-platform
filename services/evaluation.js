@@ -5,16 +5,16 @@
  *    Each milestone review saves an entry in `task_evaluations`. The parent task's
  *    overall score automatically rolls up as the average across all milestone reviews
  *    for that task.
- * 2. Daily 2-Hour Minimum / Cap Enforcement:
- *    Every active sprint day (Asia/Kolkata IST) counts up to a 2-hour daily quota
- *    (7200s). Excess hours on one day do not carry over to excuse skipping another day.
- *    Completed past sprint days below 2.0h deduct proportionally up to 3 pts/day
- *    (capped at 20 pts total) and trigger transparent candidate + Lead alerts.
+ * 2. Daily 2-Hour Target (Advisory Warnings Only — Zero Marks Deduction):
+ *    Every active sprint day (Asia/Kolkata IST) tracks logged work against a
+ *    2-hour daily target (7200s). Excess hours on one day do not carry over to
+ *    excuse skipping another day. Completed past sprint days below 2.0h trigger
+ *    advisory warning notifications and audit logs with ZERO marks deducted.
  */
 
 const DAILY_QUOTA_SECONDS = 2 * 60 * 60; // 2 hours/day (7200s)
-const POINTS_PER_MISSED_DAY = 3;
-const MAX_TOTAL_ATTENDANCE_DEDUCTION = 20;
+const POINTS_PER_MISSED_DAY = 0; // Advisory warnings only — no automatic score deduction
+const MAX_TOTAL_ATTENDANCE_DEDUCTION = 0;
 const SPRINT_LAUNCH_DATE_IST = '2027-01-01';
 const IST_OFFSET_MS = 330 * 60 * 1000;
 
@@ -119,12 +119,9 @@ async function getCandidateDailyWorkSummary(candidateId, { get, all }, nowDate =
     const logged = byDay[day] || 0;
     const capped = Math.min(DAILY_QUOTA_SECONDS, logged);
     const shortfall = Math.max(0, DAILY_QUOTA_SECONDS - capped);
-    const ratioMissed = shortfall / DAILY_QUOTA_SECONDS;
-    const penalty = shortfall > 0 ? Math.max(1, Math.round(ratioMissed * POINTS_PER_MISSED_DAY)) : 0;
 
     if (shortfall > 0) {
       missedDaysCount++;
-      rawDeduction += penalty;
     } else {
       metDaysCount++;
     }
@@ -135,18 +132,17 @@ async function getCandidateDailyWorkSummary(candidateId, { get, all }, nowDate =
       capped_seconds: capped,
       target_seconds: DAILY_QUOTA_SECONDS,
       shortfall_seconds: shortfall,
-      deduction_pts: penalty,
+      deduction_pts: 0,
       met: shortfall === 0
     });
   }
 
-  const totalDeductionPts = Math.min(MAX_TOTAL_ATTENDANCE_DEDUCTION, rawDeduction);
-
   return {
     daily_target_seconds: DAILY_QUOTA_SECONDS,
     daily_target_hours: 2,
-    points_per_missed_day: POINTS_PER_MISSED_DAY,
-    max_deduction_cap: MAX_TOTAL_ATTENDANCE_DEDUCTION,
+    points_per_missed_day: 0,
+    max_deduction_cap: 0,
+    advisory_warning_only: true,
     today_ist: todayIst,
     today_logged_seconds: todayLoggedSeconds,
     today_capped_seconds: todayCappedSeconds,
@@ -155,7 +151,7 @@ async function getCandidateDailyWorkSummary(candidateId, { get, all }, nowDate =
     completed_days_checked: completedDays.length,
     met_days_count: metDaysCount,
     missed_days_count: missedDaysCount,
-    total_deduction_pts: totalDeductionPts,
+    total_deduction_pts: 0,
     days: dayBreakdown
   };
 }
@@ -222,25 +218,25 @@ async function checkAndAlertDailyShortfalls({ get, all, logAudit, createNotifica
           date: d.date,
           loggedSeconds: d.logged_seconds,
           targetSeconds: DAILY_QUOTA_SECONDS,
-          deductionPts: d.deduction_pts,
-          totalDeductionPts: summary.total_deduction_pts
+          deductionPts: 0,
+          advisoryOnly: true
         });
 
         await createNotification(
           cand.id,
-          `Daily 2h Work Quota Shortfall (${d.date})`,
-          `You logged ${loggedHrs}h out of the mandatory 2.00h daily cap on ${d.date}. A ${d.deduction_pts}-point deduction has been applied to your overall scorecard (Total deduction: -${summary.total_deduction_pts} pts).`,
-          'urgent'
+          `Daily 2h Work Target Warning (${d.date})`,
+          `Advisory Warning: You logged ${loggedHrs}h out of the 2.00h daily target on ${d.date}. No marks were deducted—please ensure consistent 2.00h/day engineering activity.`,
+          'warning'
         );
 
         await sendAlert(
-          'Daily 2h Work Quota Shortfall',
-          `**${cand.name}** logged **${loggedHrs}h / 2.00h** on **${d.date}** (-${d.deduction_pts} pts applied; cumulative -${summary.total_deduction_pts} pts).`,
+          'Daily 2h Work Target Warning',
+          `**${cand.name}** logged **${loggedHrs}h / 2.00h** on **${d.date}** (advisory warning sent; 0 marks deducted).`,
           'warning',
           [
             { name: 'Candidate', value: cand.name, inline: true },
             { name: 'Date (IST)', value: d.date, inline: true },
-            { name: 'Penalty', value: `-${d.deduction_pts} pts`, inline: true }
+            { name: 'Action', value: 'Advisory Warning (0 pts)', inline: true }
           ]
         );
       }
@@ -271,8 +267,8 @@ async function checkAndAlertDailyShortfalls({ get, all, logAudit, createNotifica
 
         await createNotification(
           cand.id,
-          `Daily 2h Work Quota Reminder (${summary.today_ist})`,
-          `You have logged ${loggedHrs}h / 2.00h today. Clock in and complete ${remHrs}h before 11:59 PM IST to avoid a 3-point scorecard deduction.`,
+          `Daily 2h Work Target Reminder (${summary.today_ist})`,
+          `Daily Reminder: You have logged ${loggedHrs}h / 2.00h today. Clock in and log ${remHrs}h before 11:59 PM IST to stay aligned with the 2h/day commitment.`,
           'warning'
         );
       }

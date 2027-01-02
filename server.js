@@ -1772,7 +1772,7 @@ app.patch('/api/admin/tickets/:id/archive', requireAdmin, async (req, res) => {
 app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
   try {
     const taskId = req.params.id;
-    const { status, feedback, score, rubric, milestone_label } = req.body;
+    const { status, feedback, score, rubric, milestone_label, evaluation_id } = req.body;
 
     if (!['completed', 'in_progress'].includes(status)) {
       return res.status(400).json({
@@ -1790,6 +1790,13 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
 
     if (!task) {
       return res.status(404).json({ error: 'Not Found', message: 'Task not found.' });
+    }
+
+    if (task.status === 'completed') {
+      return res.status(403).json({
+        error: 'Evaluation Locked',
+        message: 'Deliverable is marked COMPLETED and permanently locked; evaluation cannot be modified.'
+      });
     }
 
     let finalScore = task.score !== undefined ? task.score : null;
@@ -1810,28 +1817,56 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
     if (hasNumericScore) {
       latestEntryScore = Math.max(0, Math.min(100, parseInt(score, 10)));
       latestEntryGrade = computeGradeFromScore(latestEntryScore);
-      const existingCntRow = await get('SELECT COUNT(*) AS cnt FROM task_evaluations WHERE task_id = ?', [taskId]);
-      const nextNum = Number(existingCntRow?.cnt || 0) + 1;
-      resolvedMilestoneLabel = (milestone_label && String(milestone_label).trim())
-        ? String(milestone_label).trim().slice(0, 120)
-        : (status === 'completed' ? `Final Sign-Off (#${nextNum})` : `Milestone #${nextNum}`);
+      const parsedEvalId = evaluation_id ? parseInt(evaluation_id, 10) : null;
+      const existingEval = parsedEvalId
+        ? await get('SELECT * FROM task_evaluations WHERE id = ? AND task_id = ?', [parsedEvalId, taskId])
+        : null;
 
-      await run(
-        `INSERT INTO task_evaluations
-         (task_id, candidate_id, milestone_label, score, grade, rubric_breakdown, feedback, reviewed_by, is_final)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          taskId,
-          task.assigned_to || null,
-          resolvedMilestoneLabel,
-          latestEntryScore,
-          latestEntryGrade,
-          rubricStr,
-          feedback !== undefined ? feedback : null,
-          'Vijay Bhagwat Ukande (@Prime143)',
-          status === 'completed' ? 1 : 0
-        ]
-      );
+      if (existingEval) {
+        resolvedMilestoneLabel = (milestone_label && String(milestone_label).trim())
+          ? String(milestone_label).trim().slice(0, 120)
+          : existingEval.milestone_label;
+        await run(
+          `UPDATE task_evaluations
+           SET milestone_label = ?, score = ?, grade = ?, rubric_breakdown = ?, feedback = ?,
+               reviewed_by = ?, is_final = ?
+           WHERE id = ? AND task_id = ?`,
+          [
+            resolvedMilestoneLabel,
+            latestEntryScore,
+            latestEntryGrade,
+            rubricStr,
+            feedback !== undefined ? feedback : existingEval.feedback,
+            'Vijay Bhagwat Ukande (@Prime143)',
+            status === 'completed' ? 1 : 0,
+            existingEval.id,
+            taskId
+          ]
+        );
+      } else {
+        const existingCntRow = await get('SELECT COUNT(*) AS cnt FROM task_evaluations WHERE task_id = ?', [taskId]);
+        const nextNum = Number(existingCntRow?.cnt || 0) + 1;
+        resolvedMilestoneLabel = (milestone_label && String(milestone_label).trim())
+          ? String(milestone_label).trim().slice(0, 120)
+          : (status === 'completed' ? `Final Sign-Off (#${nextNum})` : `Milestone #${nextNum}`);
+
+        await run(
+          `INSERT INTO task_evaluations
+           (task_id, candidate_id, milestone_label, score, grade, rubric_breakdown, feedback, reviewed_by, is_final)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            taskId,
+            task.assigned_to || null,
+            resolvedMilestoneLabel,
+            latestEntryScore,
+            latestEntryGrade,
+            rubricStr,
+            feedback !== undefined ? feedback : null,
+            'Vijay Bhagwat Ukande (@Prime143)',
+            status === 'completed' ? 1 : 0
+          ]
+        );
+      }
 
       await run(`UPDATE tasks SET status = ? WHERE id = ?`, [status, taskId]);
       rollup = await recalculateTaskEvaluationRollup(taskId, { get, all, run });
@@ -1906,6 +1941,51 @@ app.patch('/api/tasks/:id/review', requireAdmin, async (req, res) => {
 });
 
 /**
+ * DELETE /api/tasks/:taskId/evaluations/:evalId (Admin Only)
+ * Delete a small milestone evaluation while task is still in progress (locked once completed).
+ */
+app.delete('/api/tasks/:taskId/evaluations/:evalId', requireAdmin, async (req, res) => {
+  try {
+    const taskId = parseInt(req.params.taskId, 10);
+    const evalId = parseInt(req.params.evalId, 10);
+    const task = await get('SELECT * FROM tasks WHERE id = ?', [taskId]);
+    if (!task) return res.status(404).json({ error: 'Not Found', message: 'Task not found.' });
+
+    if (task.status === 'completed') {
+      return res.status(403).json({
+        error: 'Evaluation Locked',
+        message: 'Deliverable is marked COMPLETED and permanently locked; evaluations cannot be deleted.'
+      });
+    }
+
+    const existing = await get('SELECT * FROM task_evaluations WHERE id = ? AND task_id = ?', [evalId, taskId]);
+    if (!existing) return res.status(404).json({ error: 'Not Found', message: 'Milestone evaluation not found.' });
+
+    await run('DELETE FROM task_evaluations WHERE id = ? AND task_id = ?', [evalId, taskId]);
+    const rollup = await recalculateTaskEvaluationRollup(taskId, { get, all, run });
+    if (rollup.count === 0) {
+      await run('UPDATE tasks SET score = NULL, grade = NULL, rubric_breakdown = NULL, review_feedback = NULL WHERE id = ?', [taskId]);
+    }
+
+    await logAudit(task.assigned_to, 'TASK_EVALUATION_DELETED', {
+      reviewedBy: 'Vijay Bhagwat Ukande (@Prime143)',
+      taskId,
+      evalId,
+      deletedLabel: existing.milestone_label
+    });
+
+    const updatedTask = await get('SELECT * FROM tasks WHERE id = ?', [taskId]);
+    res.json({
+      message: 'Milestone evaluation removed.',
+      task: { ...updatedTask, milestone_evaluations: rollup.evaluations },
+      milestone_evaluations: rollup.evaluations
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+/**
  * GET /api/candidate/scorecard (Candidate Auth)
  * Returns small milestone scorecards, whole-task rolled-up averages, daily 2h cap deduction, and net grade.
  */
@@ -1945,9 +2025,8 @@ app.get('/api/candidate/scorecard', requireCandidate, async (req, res) => {
     ]);
 
     const rawAvgScore = stats && stats.avg_score !== null && stats.avg_score !== undefined ? Number(stats.avg_score) : 0;
-    const attendanceDeduction = Number(dailyWork?.total_deduction_pts || 0);
     const hasScores = taskRollups.length > 0 || smallEvaluations.length > 0;
-    const netScore = hasScores ? Math.max(0, Math.round(rawAvgScore - attendanceDeduction)) : 0;
+    const netScore = hasScores ? Math.max(0, Math.round(rawAvgScore)) : 0;
     const overallGrade = hasScores ? computeGradeFromScore(netScore) : 'N/A';
 
     res.json({
@@ -1956,7 +2035,7 @@ app.get('/api/candidate/scorecard', requireCandidate, async (req, res) => {
       completed_count: stats?.completed_tasks || 0,
       submitted_count: stats?.submitted_tasks || 0,
       raw_cumulative_score: rawAvgScore,
-      attendance_deduction: attendanceDeduction,
+      attendance_deduction: 0,
       cumulative_score: netScore,
       overall_grade: overallGrade,
       daily_work_summary: dailyWork,
@@ -3379,8 +3458,8 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       };
       const prStats = prStatsMap[c.id] || { pr_total: 0, pr_passed: 0 };
       const checkpointsCount = workLogCountMap[c.id] || 0;
-      const dailyWork = dailyMap[c.id] || { total_deduction_pts: 0, today_logged_seconds: 0, daily_target_seconds: 7200 };
-      const attendanceDeduction = Number(dailyWork.total_deduction_pts || 0);
+      const dailyWork = dailyMap[c.id] || { total_deduction_pts: 0, today_logged_seconds: 0, daily_target_seconds: 7200, missed_days_count: 0 };
+      const attendanceDeduction = 0;
 
       const completionPct = taskStats.total_tasks > 0
         ? Math.round((taskStats.completed_count / taskStats.total_tasks) * 100)
@@ -3388,9 +3467,7 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       const rawAccuracyPct = taskStats.scored_count > 0 && taskStats.avg_score !== null
         ? Math.round(taskStats.avg_score)
         : null;
-      const accuracyPct = rawAccuracyPct !== null
-        ? Math.max(0, rawAccuracyPct - attendanceDeduction)
-        : null;
+      const accuracyPct = rawAccuracyPct;
       const onTimePct = taskStats.completed_count > 0
         ? Math.round((taskStats.on_time_count / taskStats.completed_count) * 100)
         : null;

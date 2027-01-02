@@ -1894,6 +1894,11 @@
       </div>
       <form onsubmit="handleReviewSubmit(event)">
         <input type="hidden" id="reviewTaskId" />
+        <input type="hidden" id="reviewEvalId" />
+
+        <div id="reviewLockNotice" style="display:none; background:rgba(52, 211, 153, 0.08); border:1px solid rgba(52, 211, 153, 0.35); border-left:3px solid var(--status-green); border-radius:4px; padding:0.65rem 0.85rem; margin-bottom:0.85rem; font-size:11.5px; color:var(--status-green); font-weight:600;">
+          Finalized &amp; Permanently Locked — This deliverable is marked COMPLETED; its evaluation cannot be modified.
+        </div>
 
         <div
           style="background:var(--bg-root); border:1px solid var(--border-subtle); border-radius:4px; padding:0.85rem; margin-bottom:1rem;">
@@ -1920,8 +1925,11 @@
         </div>
 
         <div id="reviewHistoryBox" style="display:none; background:var(--bg-root); border:1px solid var(--border-subtle); border-radius:4px; padding:0.65rem 0.8rem; margin-bottom:0.85rem;">
-          <div style="font-size:10.5px; font-weight:600; color:var(--text-secondary); margin-bottom:0.35rem;">
-            Scored Small Milestones (Rolled-up Whole Task Average)
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">
+            <span style="font-size:10.5px; font-weight:600; color:var(--text-secondary);">
+              Scored Small Milestones (Rolled-up Whole Task Average)
+            </span>
+            <button type="button" id="btnNewMilestone" class="btn btn-secondary btn-sm" style="display:none; padding:1px 6px; font-size:10px;" onclick="resetMilestoneEditor()">+ New Milestone</button>
           </div>
           <div id="reviewHistoryList" style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted);"></div>
         </div>
@@ -1931,7 +1939,7 @@
             <div>
               <label class="form-label">Overall Score (0-100)</label>
               <input type="number" id="reviewScore" class="form-input form-input-mono" min="0" max="100" placeholder=""
-                required />
+                oninput="syncManualScoreGrade()" required />
             </div>
             <div>
               <label class="form-label">Letter Grade (Auto)</label>
@@ -1973,8 +1981,8 @@
         </div>
 
         <div style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:1.25rem;">
-          <button type="button" class="btn btn-secondary" onclick="closeReviewModal()">Cancel</button>
-          <button type="submit" class="btn btn-primary">Commit Evaluation</button>
+          <button type="button" class="btn btn-secondary" onclick="closeReviewModal()">Close</button>
+          <button type="submit" id="btnCommitReview" class="btn btn-primary">Commit Evaluation</button>
         </div>
       </form>
     </div>
@@ -2849,7 +2857,7 @@
                 <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-muted); font-family:var(--font-mono); margin-top:4px; padding-top:4px; border-top:1px dashed var(--border-subtle);">
                   <span>Today: ${((c.daily_work?.today_logged_seconds || 0) / 3600).toFixed(1)}h/2h</span>
                   <span>PRs Pass: ${prStats.pr_passed}/${prStats.pr_total}</span>
-                  <span>${(ev.attendance_deduction_pts || 0) > 0 ? `<span style="color:var(--status-red);">Quota: -${ev.attendance_deduction_pts}pts</span>` : `Time: ${formatSeconds(c.total_active_seconds || 0)}`}</span>
+                  <span>${(c.daily_work?.missed_days_count || 0) > 0 ? `<span style="color:var(--status-amber);">2h Warn: ${c.daily_work.missed_days_count}d</span>` : `Time: ${formatSeconds(c.total_active_seconds || 0)}`}</span>
                 </div>
               </div>
 
@@ -4227,12 +4235,114 @@
       } catch (err) { alert(err.message); }
     }
 
+    function computeModalGradeLabel(total) {
+      if (total >= 90) return 'A+';
+      if (total >= 80) return 'A';
+      if (total >= 70) return 'B';
+      if (total >= 60) return 'C';
+      return 'Needs Revision';
+    }
+
+    function syncManualScoreGrade() {
+      const val = parseInt(document.getElementById('reviewScore').value, 10);
+      document.getElementById('reviewGradeDisplay').value = Number.isNaN(val) ? 'Needs Revision' : computeModalGradeLabel(val);
+    }
+
+    function renderReviewHistoryRows(task) {
+      const histBox = document.getElementById('reviewHistoryBox');
+      const histList = document.getElementById('reviewHistoryList');
+      const milestones = Array.isArray(task?.milestone_evaluations) ? task.milestone_evaluations : [];
+      const isLocked = task?.status === 'completed';
+      if (!histBox || !histList) return;
+      if (milestones.length === 0) {
+        histBox.style.display = 'none';
+        histList.innerHTML = '';
+        return;
+      }
+      histBox.style.display = 'block';
+      histList.innerHTML = milestones.map(m => `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding:3px 0; border-bottom:1px dashed var(--border-subtle);">
+          <span>${escapeHtml(m.milestone_label)}</span>
+          <span style="display:inline-flex; align-items:center; gap:0.4rem;">
+            <span style="color:var(--accent-gold-bright); font-weight:700;">${m.score}/100 (${escapeHtml(m.grade)})</span>
+            ${!isLocked ? `
+              <button type="button" class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10px;" onclick="editMilestoneInModal(${task.id}, ${m.id})">Edit</button>
+              <button type="button" class="btn btn-danger btn-sm" style="padding:1px 6px; font-size:10px;" onclick="deleteMilestoneEvaluation(${task.id}, ${m.id})">&times;</button>
+            ` : ''}
+          </span>
+        </div>
+      `).join('') + `
+        <div style="margin-top:4px; text-align:right; color:var(--status-green); font-weight:700;">
+          Current Whole-Task Avg: ${task.score !== null && task.score !== undefined ? `${task.score}/100 (${task.grade || ''})` : '—'}
+        </div>
+      `;
+    }
+
+    function resetMilestoneEditor() {
+      document.getElementById('reviewEvalId').value = '';
+      document.getElementById('reviewMilestoneLabel').value = '';
+      document.getElementById('reviewScore').value = '';
+      document.getElementById('rubricSecurity').value = '';
+      document.getElementById('rubricQuality').value = '';
+      document.getElementById('rubricArch').value = '';
+      document.getElementById('rubricTime').value = '';
+      document.getElementById('reviewFeedback').value = '';
+      document.getElementById('reviewGradeDisplay').value = 'Needs Revision';
+      const newBtn = document.getElementById('btnNewMilestone');
+      if (newBtn) newBtn.style.display = 'none';
+      const commitBtn = document.getElementById('btnCommitReview');
+      if (commitBtn) commitBtn.innerText = 'Commit Evaluation';
+    }
+
+    function editMilestoneInModal(taskId, evalId) {
+      const task = cachedTasks.find(t => t.id === taskId);
+      const m = task && Array.isArray(task.milestone_evaluations)
+        ? task.milestone_evaluations.find(e => e.id === evalId)
+        : null;
+      if (!task || !m || task.status === 'completed') return;
+
+      let rubric = null;
+      if (m.rubric_breakdown) {
+        try { rubric = typeof m.rubric_breakdown === 'string' ? JSON.parse(m.rubric_breakdown) : m.rubric_breakdown; } catch (_) {}
+      }
+      document.getElementById('reviewEvalId').value = m.id;
+      document.getElementById('reviewMilestoneLabel').value = m.milestone_label || '';
+      document.getElementById('reviewScore').value = m.score ?? '';
+      document.getElementById('rubricSecurity').value = rubric ? (rubric.security ?? '') : '';
+      document.getElementById('rubricQuality').value = rubric ? (rubric.quality ?? '') : '';
+      document.getElementById('rubricArch').value = rubric ? (rubric.arch ?? '') : '';
+      document.getElementById('rubricTime').value = rubric ? (rubric.time ?? '') : '';
+      document.getElementById('reviewFeedback').value = m.feedback || '';
+      syncManualScoreGrade();
+
+      const newBtn = document.getElementById('btnNewMilestone');
+      if (newBtn) newBtn.style.display = 'inline-block';
+      const commitBtn = document.getElementById('btnCommitReview');
+      if (commitBtn) commitBtn.innerText = 'Update Milestone Score';
+    }
+
+    async function deleteMilestoneEvaluation(taskId, evalId) {
+      if (!confirm('Remove this milestone evaluation? The whole-task average will recalculate automatically.')) return;
+      try {
+        const res = await apiFetch(`/api/tasks/${taskId}/evaluations/${evalId}`, { method: 'DELETE' });
+        await loadTasks();
+        await loadCandidates();
+        await loadAuditTrail();
+        openReviewModal(taskId);
+        if (res && res.message) console.log(res.message);
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
     function openReviewModal(taskId) {
       const task = cachedTasks.find(t => t.id === taskId);
       if (!task) return;
 
+      const isLocked = task.status === 'completed';
       document.getElementById('reviewTaskId').value = taskId;
-      document.getElementById('reviewModalTitle').innerText = `Evaluate Deliverable #${taskId} — ${task.title}` + (task.status === 'completed' ? ' (Completed)' : '');
+      document.getElementById('reviewEvalId').value = '';
+      document.getElementById('reviewModalTitle').innerText = `Evaluate Deliverable #${taskId} — ${task.title}` + (isLocked ? ' (Completed · Locked)' : '');
       document.getElementById('reviewArtifactUrl').innerText = task.submission_url || '—';
       document.getElementById('reviewCandidateNotes').innerText = task.submission_notes || 'No remarks provided.';
 
@@ -4243,44 +4353,37 @@
         } catch (_) { }
       }
 
-      document.getElementById('reviewDecision').value = (task.status === 'completed' || task.status === 'submitted') ? 'completed' : 'in_progress';
+      document.getElementById('reviewDecision').value = isLocked ? 'completed' : (task.status === 'submitted' ? 'completed' : 'in_progress');
       const mlInput = document.getElementById('reviewMilestoneLabel');
       if (mlInput) mlInput.value = '';
-      const histBox = document.getElementById('reviewHistoryBox');
-      const histList = document.getElementById('reviewHistoryList');
-      const milestones = Array.isArray(task.milestone_evaluations) ? task.milestone_evaluations : [];
-      if (histBox && histList) {
-        if (milestones.length > 0) {
-          histBox.style.display = 'block';
-          histList.innerHTML = milestones.map(m => `
-            <div style="display:flex; justify-content:space-between; padding:2px 0; border-bottom:1px dashed var(--border-subtle);">
-              <span>${escapeHtml(m.milestone_label)}</span>
-              <span style="color:var(--accent-gold-bright); font-weight:700;">${m.score}/100 (${escapeHtml(m.grade)})</span>
-            </div>
-          `).join('') + `
-            <div style="margin-top:4px; text-align:right; color:var(--status-green); font-weight:700;">
-              Current Whole-Task Avg: ${task.score !== null && task.score !== undefined ? `${task.score}/100 (${task.grade || ''})` : '—'}
-            </div>
-          `;
-        } else {
-          histBox.style.display = 'none';
-          histList.innerHTML = '';
-        }
-      }
-      document.getElementById('reviewScore').value = (task.score !== null && task.score !== undefined) ? task.score : '';
-      document.getElementById('rubricSecurity').value = rubric ? (rubric.security ?? '') : '';
-      document.getElementById('rubricQuality').value = rubric ? (rubric.quality ?? '') : '';
-      document.getElementById('rubricArch').value = rubric ? (rubric.arch ?? '') : '';
-      document.getElementById('rubricTime').value = rubric ? (rubric.time ?? '') : '';
-      document.getElementById('reviewFeedback').value = task.review_feedback || '';
+      renderReviewHistoryRows(task);
 
-      const total = parseInt(task.score) || 0;
-      let grade = 'Needs Revision';
-      if (total >= 90) grade = 'A+';
-      else if (total >= 80) grade = 'A';
-      else if (total >= 70) grade = 'B';
-      else if (total >= 60) grade = 'C';
-      document.getElementById('reviewGradeDisplay').value = grade;
+      const hasExistingMilestones = Array.isArray(task.milestone_evaluations) && task.milestone_evaluations.length > 0;
+      document.getElementById('reviewScore').value = (!isLocked && hasExistingMilestones) ? '' : ((task.score !== null && task.score !== undefined) ? task.score : '');
+      document.getElementById('rubricSecurity').value = (!isLocked && hasExistingMilestones) ? '' : (rubric ? (rubric.security ?? '') : '');
+      document.getElementById('rubricQuality').value = (!isLocked && hasExistingMilestones) ? '' : (rubric ? (rubric.quality ?? '') : '');
+      document.getElementById('rubricArch').value = (!isLocked && hasExistingMilestones) ? '' : (rubric ? (rubric.arch ?? '') : '');
+      document.getElementById('rubricTime').value = (!isLocked && hasExistingMilestones) ? '' : (rubric ? (rubric.time ?? '') : '');
+      document.getElementById('reviewFeedback').value = (!isLocked && hasExistingMilestones) ? '' : (task.review_feedback || '');
+
+      const total = parseInt(document.getElementById('reviewScore').value) || 0;
+      document.getElementById('reviewGradeDisplay').value = computeModalGradeLabel(total);
+
+      const lockBanner = document.getElementById('reviewLockNotice');
+      if (lockBanner) lockBanner.style.display = isLocked ? 'block' : 'none';
+      const commitBtn = document.getElementById('btnCommitReview');
+      if (commitBtn) {
+        commitBtn.style.display = isLocked ? 'none' : 'inline-flex';
+        commitBtn.innerText = 'Commit Evaluation';
+      }
+      const newBtn = document.getElementById('btnNewMilestone');
+      if (newBtn) newBtn.style.display = 'none';
+
+      ['reviewDecision', 'reviewMilestoneLabel', 'reviewScore', 'rubricSecurity', 'rubricQuality', 'rubricArch', 'rubricTime', 'reviewFeedback']
+        .forEach(fid => {
+          const el = document.getElementById(fid);
+          if (el) el.disabled = isLocked;
+        });
 
       toggleReviewRubric();
       document.getElementById('reviewModal').classList.add('open');
@@ -4299,18 +4402,13 @@
       const s4 = parseInt(document.getElementById('rubricTime').value) || 0;
       const total = s1 + s2 + s3 + s4;
       document.getElementById('reviewScore').value = total;
-
-      let grade = 'Needs Revision';
-      if (total >= 90) grade = 'A+';
-      else if (total >= 80) grade = 'A';
-      else if (total >= 70) grade = 'B';
-      else if (total >= 60) grade = 'C';
-      document.getElementById('reviewGradeDisplay').value = grade;
+      document.getElementById('reviewGradeDisplay').value = computeModalGradeLabel(total);
     }
 
     async function handleReviewSubmit(e) {
       e.preventDefault();
       const id = document.getElementById('reviewTaskId').value;
+      const evaluation_id = document.getElementById('reviewEvalId')?.value || '';
       const status = document.getElementById('reviewDecision').value;
       const milestone_label = (document.getElementById('reviewMilestoneLabel')?.value || '').trim();
       const score = parseInt(document.getElementById('reviewScore').value) || 0;
@@ -4326,7 +4424,14 @@
       try {
         await apiFetch(`/api/tasks/${id}/review`, {
           method: 'PATCH',
-          body: JSON.stringify({ status, score, rubric, feedback, milestone_label: milestone_label || undefined })
+          body: JSON.stringify({
+            status,
+            score,
+            rubric,
+            feedback,
+            milestone_label: milestone_label || undefined,
+            evaluation_id: evaluation_id ? parseInt(evaluation_id, 10) : undefined
+          })
         });
         closeReviewModal();
         loadTasks();
