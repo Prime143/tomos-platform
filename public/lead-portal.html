@@ -427,7 +427,7 @@
       border: 1px solid var(--border-subtle);
       border-top: 2px solid var(--accent-gold);
       border-radius: 4px;
-      padding: 1rem 1.25rem;
+      padding: 0.72rem 1rem;
     }
 
     .kpi-label {
@@ -437,19 +437,84 @@
     }
 
     .kpi-value {
-      font-size: 22px;
+      font-size: 16px;
       font-weight: 700;
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
       color: var(--text-primary);
-      margin-top: 0.35rem;
+      margin-top: 0.25rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     /* Main Container */
     .lead-container {
       max-width: 1440px;
       margin: 0 auto;
-      padding: 1.25rem 1.5rem;
+      padding: 1rem 1.5rem;
+    }
+
+    /* Dropdown Menus */
+    .dropdown-wrap {
+      position: relative;
+      display: inline-block;
+    }
+
+    .dropdown-menu {
+      display: none;
+      position: absolute;
+      right: 0;
+      top: calc(100% + 5px);
+      min-width: 205px;
+      background: var(--bg-surface-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 0.35rem;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+      z-index: 200;
+    }
+
+    .dropdown-menu.open {
+      display: block;
+    }
+
+    .dropdown-item {
+      width: 100%;
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      padding: 0.48rem 0.65rem;
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .dropdown-item:hover {
+      background: var(--bg-surface-hover);
+      color: var(--accent-gold-bright);
+    }
+
+    .dropdown-item.danger {
+      color: var(--status-red);
+    }
+
+    .dropdown-item.danger:hover {
+      background: var(--status-red-bg);
+      color: #fca5a5;
+    }
+
+    .dropdown-divider {
+      height: 1px;
+      background: var(--border-subtle);
+      margin: 0.3rem 0.25rem;
     }
 
     /* Nav Tabs */
@@ -457,7 +522,14 @@
       display: flex;
       gap: 0.25rem;
       border-bottom: 1px solid var(--border-strong);
-      margin-bottom: 1.25rem;
+      margin-bottom: 1rem;
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: none;
+    }
+
+    .tab-bar::-webkit-scrollbar {
+      display: none;
     }
 
     .tab-btn {
@@ -862,22 +934,32 @@
         <button class="btn btn-secondary btn-sm" onclick="openKeyModal()">
           Lead Key: <span id="keyStatusDisplay" style="font-family:var(--font-mono);">Not Set</span>
         </button>
-        <button class="btn btn-secondary btn-sm" onclick="openExportModal()">
-          Export Report
-        </button>
-        <button class="btn btn-secondary btn-sm" onclick="triggerDatabaseBackup()">
-          Atomic DB Snapshot
-        </button>
         <button class="btn btn-primary btn-sm" onclick="openCreateTaskModal()">
-          Assign Task
+          + Assign Task
         </button>
-        <button class="btn btn-secondary btn-sm" onclick="openCandidateModal()">
-          Provision Candidate
-        </button>
-        <button class="btn btn-danger btn-sm" onclick="handleAdminLogout()"
-          title="Lock Lead Console & Clear Session Key">
-          Log Out
-        </button>
+        <div class="dropdown-wrap">
+          <button class="btn btn-secondary btn-sm" onclick="toggleLeadDropdown('headerOpsMenu', event)">
+            Operations &#9662;
+          </button>
+          <div id="headerOpsMenu" class="dropdown-menu">
+            <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openCandidateModal()">
+              <span>+ Provision Member</span>
+            </button>
+            <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openExportModal()">
+              <span>Export Audit Report...</span>
+            </button>
+            <button class="dropdown-item" onclick="closeAllLeadDropdowns(); triggerDatabaseBackup()">
+              <span>Atomic DB Snapshot</span>
+            </button>
+            <button class="dropdown-item" id="btnSweeper" onclick="closeAllLeadDropdowns(); triggerSweeper()">
+              <span>Run Governance Sweep</span>
+            </button>
+            <div class="dropdown-divider"></div>
+            <button class="dropdown-item danger" onclick="closeAllLeadDropdowns(); handleAdminLogout()">
+              <span>Log Out &amp; Lock</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -886,18 +968,16 @@
       <div style="display:flex; align-items:center; gap:1.25rem; flex-wrap:wrap;">
         <span class="sys-indicator">
           <span class="sys-dot"></span>
-          <span style="color:var(--text-primary);">Gateway Ingress:</span> <span id="sysGatewayStatus">UP</span>
+          <span style="color:var(--text-primary);">Gateway:</span> <span id="sysGatewayStatus">UP</span>
         </span>
         <span>
-          Server Uptime: <span id="sysUptime" style="color:var(--text-primary);">—</span>
-        </span>
-        <span style="display:inline-flex; align-items:center; gap:0.4rem;">
-          Governance Daemon: <span style="color:var(--status-green);">Sweeper 60s Active</span>
-          <button class="btn btn-secondary btn-sm" style="padding:1px 6px; font-size:10px;" onclick="triggerSweeper()"
-            id="btnSweeper">Run Sweep</button>
+          Uptime: <span id="sysUptime" style="color:var(--text-primary);">—</span>
         </span>
         <span>
-          Engine: <span style="color:var(--text-primary);">SQLite WAL (FK: ON)</span>
+          Daemon: <span style="color:var(--status-green);">Sweeper 30s Active</span>
+        </span>
+        <span>
+          Engine: <span id="sysDbEngine" style="color:var(--text-primary);">Turso Cloud</span>
         </span>
       </div>
       <div>
@@ -934,28 +1014,28 @@
     <!-- Operations Navigation Tabs -->
     <nav class="tab-bar">
       <button class="tab-btn active" onclick="switchLeadTab('cohort', this)">
-        DO-326A Cohort Matrix <span id="tabCountCohort" class="tab-counter">6</span>
+        Cohort <span id="tabCountCohort" class="tab-counter">3</span>
       </button>
       <button class="tab-btn" onclick="switchLeadTab('failsafe', this)">
-        Failsafe & Shadow Codebase <span id="tabCountFailsafe" class="tab-counter">6 Ready</span>
+        Failsafes <span id="tabCountFailsafe" class="tab-counter">0</span>
       </button>
       <button class="tab-btn" onclick="switchLeadTab('pipeline', this)">
-        CI / Pipeline Telemetry <span id="tabCountPipeline" class="tab-counter">Live</span>
+        CI Pipeline <span id="tabCountPipeline" class="tab-counter">Live</span>
       </button>
       <button class="tab-btn" onclick="switchLeadTab('tasks', this)">
-        Sprint Task Queue & Review <span id="tabCountTasks" class="tab-counter">0</span>
+        Tasks <span id="tabCountTasks" class="tab-counter">0</span>
       </button>
       <button class="tab-btn" onclick="switchLeadTab('tickets', this)">
-        Escalation Tickets & Support <span id="tabCountTickets" class="tab-counter">0</span>
+        Tickets <span id="tabCountTickets" class="tab-counter">0</span>
       </button>
       <button class="tab-btn" onclick="switchLeadTab('audit', this)">
-        Compliance & Audit Trail
+        Audit Trail
       </button>
       <button class="tab-btn" onclick="switchLeadTab('docs', this)">
-        Public Documentation <span id="tabCountDocs" class="tab-counter">0</span>
+        Docs <span id="tabCountDocs" class="tab-counter">0</span>
       </button>
       <button class="tab-btn" onclick="switchLeadTab('visitors', this)">
-        Visitors &amp; Leads <span id="tabCountVisitors" class="tab-counter">0</span>
+        Visitors <span id="tabCountVisitors" class="tab-counter">0</span>
       </button>
     </nav>
 
@@ -964,40 +1044,29 @@
          ==================================================================== -->
     <section id="leadPaneCohort">
 
-      <!-- Active Sprint Program Context Strip (Synced from /api/public/roadmap) -->
+      <!-- Compact Sprint Bar with Collapsible Details Dropdown -->
       <div id="leadSprintContextBar"
-        style="background:rgba(212, 175, 55, 0.06); border:1px solid rgba(212, 175, 55, 0.30); border-left:3px solid var(--accent-gold); border-radius:4px; padding:0.75rem 1.05rem; margin-bottom:1rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
-        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.65rem;">
-          <span class="badge badge-high" id="sprintWindowBadge">Sprint 1: Jan 1 – Jan 10, 2027</span>
-          <span class="badge badge-online" id="sprintTagBadge">Target Tag: v0.1.0-alpha</span>
-          <span class="badge badge-critical" id="sprintSlaBadge">SLA: 72-Hour Non-Response Escalation</span>
-        </div>
-        <div id="sprintSquadText" style="font-family:var(--font-mono); font-size:11px; color:var(--text-secondary);">
-          MAVLink v2 Sidecar Squad: Kaif2470 (Distroless Container) &middot; NadirMurudkar (Ed25519 Verifier) &middot;
-          MaazKhot (UDP MITM Harness) &middot; Lead Lanes (@Prime143): kinematics.py (+0.005&deg; GPS Guard) &amp;
-          replay_guard.py
-        </div>
-      </div>
-
-      <!-- Cohort Matrix Top Banner -->
-      <div
-        style="background:var(--bg-surface); border:1px solid var(--border-subtle); border-radius:4px; padding:0.9rem 1.15rem; margin-bottom:1.25rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
-        <div>
-          <div style="font-size:12px; font-weight:600; color:var(--text-primary);">
-            Project Swarm-Sec &mdash; Real-World MAVLink v2 Zero-Trust Sidecar Cohort
+        style="background:var(--bg-surface); border:1px solid var(--border-subtle); border-left:3px solid var(--accent-gold); border-radius:4px; padding:0.65rem 1rem; margin-bottom:1rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem;">
+            <span style="font-size:12px; font-weight:600; color:var(--text-primary);">Project Swarm-Sec</span>
+            <span class="badge badge-high" id="sprintWindowBadge">Sprint 1: Jan 1 – Jan 10, 2027</span>
+            <span class="badge badge-online" id="sprintTagBadge">Target Tag: v0.1.0-alpha</span>
+            <span class="badge badge-critical" id="sprintSlaBadge">SLA: 72-Hour Non-Response Escalation</span>
           </div>
-          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">
-            RTCA DO-326A aligned runtime security gateway validated against live ArduPilot SITL &amp; QGroundControl
-            MAVLink v2 telemetry streams via "Fork and PR" CI Path-Guards and Lead Golden Master failsafes.
-          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnToggleSprintDetails" onclick="toggleSprintDetails()">
+            Squad &amp; Protocol Details &#9662;
+          </button>
         </div>
-        <div style="display:flex; gap:0.5rem; align-items:center;">
-          <button class="btn btn-secondary btn-sm" onclick="openExportModal()">
-            Export Custom Report
-          </button>
-          <button class="btn btn-primary btn-sm" onclick="openCandidateModal()">
-            + Provision Seat
-          </button>
+        <div id="sprintDetailsDrawer" style="display:none; margin-top:0.65rem; padding-top:0.65rem; border-top:1px dashed var(--border-subtle);">
+          <div style="font-size:11.5px; color:var(--text-secondary); margin-bottom:0.35rem;">
+            RTCA DO-326A aligned MAVLink v2 zero-trust sidecar cohort validated via "Fork and PR" CI Path-Guards and Lead Golden Master failsafes.
+          </div>
+          <div id="sprintSquadText" style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted);">
+            MAVLink v2 Sidecar Squad: Kaif2470 (Distroless Container) &middot; NadirMurudkar (Ed25519 Verifier) &middot;
+            MaazKhot (UDP MITM Harness) &middot; Lead Lanes (@Prime143): kinematics.py (+0.005&deg; GPS Guard) &amp;
+            replay_guard.py
+          </div>
         </div>
       </div>
 
@@ -2518,6 +2587,35 @@
       } catch (_) { }
     }
 
+    function closeAllLeadDropdowns() {
+      document.querySelectorAll('.dropdown-menu.open').forEach((m) => m.classList.remove('open'));
+    }
+
+    function toggleLeadDropdown(menuId, ev) {
+      if (ev) ev.stopPropagation();
+      const target = document.getElementById(menuId);
+      if (!target) return;
+      const wasOpen = target.classList.contains('open');
+      closeAllLeadDropdowns();
+      if (!wasOpen) target.classList.add('open');
+    }
+
+    function toggleSprintDetails() {
+      const drawer = document.getElementById('sprintDetailsDrawer');
+      const btn = document.getElementById('btnToggleSprintDetails');
+      if (!drawer) return;
+      const isHidden = drawer.style.display === 'none' || !drawer.style.display;
+      drawer.style.display = isHidden ? 'block' : 'none';
+      if (btn) btn.innerHTML = isHidden ? 'Squad &amp; Protocol Details &#9652;' : 'Squad &amp; Protocol Details &#9662;';
+    }
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.dropdown-wrap')) closeAllLeadDropdowns();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAllLeadDropdowns();
+    });
+
     async function loadHealth() {
       try {
         const res = await fetch('/api/health');
@@ -2528,6 +2626,11 @@
         const hrs = Math.floor(uptime / 3600);
         const mins = Math.floor((uptime % 3600) / 60);
         document.getElementById('sysUptime').innerText = `${hrs}h ${mins}m`;
+        const dbEl = document.getElementById('sysDbEngine');
+        if (dbEl && data.database && data.database.activeBackend) {
+          const map = { 'turso-primary': 'Turso Cloud', 'turso-backup': 'Turso Backup', 'sqlite-local': 'SQLite Local' };
+          dbEl.innerText = map[data.database.activeBackend] || data.database.activeBackend;
+        }
       } catch (_) { }
     }
 
@@ -2625,37 +2728,33 @@
         return `
           <div class="cohort-card ${cardClass}">
             <div>
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:0.5rem;">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:0.5rem; margin-bottom:0.55rem;">
                 <div>
                   <div style="font-size:10px; font-weight:500; color:var(--text-muted);">Seat 0${idx + 1} · ID #${c.id}</div>
                   <div style="font-size:15px; font-weight:700; color:var(--text-primary); margin-top:2px;">${escapeHtml(c.name)}</div>
                 </div>
-                <div style="display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
+                <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
                   <span class="badge badge-${(c.role || 'junior').toLowerCase()}">${formatRoleName(c.role)}</span>
-                  <span class="badge ${c.is_online === 1 ? 'badge-online' : 'badge-offline'}" style="font-size:9px;">
+                  <span class="badge ${c.is_online === 1 ? 'badge-online' : 'badge-offline'}" style="font-size:9.5px;">
                     <span class="status-dot ${c.is_online === 1 ? 'online' : 'offline'}"></span> ${c.is_online === 1 ? 'Online' : 'Offline'}
                   </span>
                 </div>
               </div>
 
               <!-- DO-326A Track & Target Path -->
-              <div style="background:var(--bg-root); border:1px solid var(--border-subtle); border-radius:4px; padding:0.6rem 0.75rem; margin-bottom:0.75rem;">
-                <div style="font-size:10px; font-weight:500; color:var(--text-muted);">Assigned module</div>
+              <div style="background:var(--bg-root); border:1px solid var(--border-subtle); border-radius:4px; padding:0.55rem 0.7rem; margin-bottom:0.6rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                  <span style="font-size:10px; font-weight:500; color:var(--text-muted);">Assigned module</span>
+                  <span style="font-size:10px; color:var(--text-muted);">
+                    ${c.github_username && c.github_username !== 'PENDING_GITHUB_HANDLE'
+                      ? `<a href="https://github.com/${escapeHtml(c.github_username)}" target="_blank" rel="noopener noreferrer" style="font-family:var(--font-mono); color:var(--text-secondary); text-decoration:none;">@${escapeHtml(c.github_username)}</a>`
+                      : `<span style="font-family:var(--font-mono); color:var(--status-amber);">${escapeHtml(c.github_username || 'PENDING_GITHUB_HANDLE')}</span>`}
+                  </span>
+                </div>
                 <div style="font-size:12px; font-weight:600; color:#e6ccb2; margin-top:2px;">${escapeHtml(c.do326a_track || 'TOMOS Swarm-Sec Module')}</div>
-                <div style="font-family:var(--font-mono); font-size:11px; color:var(--text-secondary); margin-top:3px; word-break:break-all;">
-                  Path: <a href="https://github.com/Prime143/tomos-swarm-sec/blob/main/${escapeHtml(c.target_repo_path)}" target="_blank" rel="noopener noreferrer" style="color:#e6ccb2; text-decoration:underline;">${escapeHtml(c.target_repo_path || 'infra/docker/Dockerfile.gateway')}</a>
+                <div style="font-family:var(--font-mono); font-size:10.5px; color:var(--text-secondary); margin-top:2px; word-break:break-all;">
+                  <a href="https://github.com/Prime143/tomos-swarm-sec/blob/main/${escapeHtml(c.target_repo_path)}" target="_blank" rel="noopener noreferrer" style="color:var(--text-secondary); text-decoration:underline;">${escapeHtml(c.target_repo_path || 'infra/docker/Dockerfile.gateway')}</a>
                 </div>
-                <div style="font-size:10px; color:var(--text-muted); margin-top:4px;">
-                  GitHub: ${c.github_username && c.github_username !== 'PENDING_GITHUB_HANDLE'
-            ? `<a href="https://github.com/${escapeHtml(c.github_username)}" target="_blank" rel="noopener noreferrer" style="font-family:var(--font-mono); color:var(--text-primary); text-decoration:none;">@${escapeHtml(c.github_username)}</a>`
-            : `<span style="font-family:var(--font-mono); color:var(--status-amber);">${escapeHtml(c.github_username || 'PENDING_GITHUB_HANDLE')}</span>`}
-                </div>
-              </div>
-
-              <!-- Governance HR Status & Failsafe Readiness -->
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem; font-size:11px;">
-                <div>${statusBadge}</div>
-                <div>${failsafeBadge}</div>
               </div>
 
               <!-- Live Assigned Task Status Telemetry -->
@@ -2759,28 +2858,40 @@
               `}
             </div>
 
-            <!-- Lead Action Buttons -->
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; padding-top:0.5rem; border-top:1px solid var(--border-subtle); margin-top:0.5rem; flex-wrap:wrap;">
-              <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
-                <button class="btn btn-primary btn-sm" onclick="openCreateTaskModal(${c.id})">
-                  Assign Task
-                </button>
-                <button class="btn btn-secondary btn-sm" onclick="openGovernanceModal(${c.id})" title="Update HR Governance Status (Active, Neutral Exit, Adverse Log)">
-                  HR Status
-                </button>
-                <button class="btn btn-secondary btn-sm" onclick="openPromoteModal(${c.id}, '${escapeHtml(c.name).replace(/'/g, "\\'")}', '${c.role}')" title="Promote or Demote Candidate Rank/Position">
-                  Promote / Demote
-                </button>
-                <button class="btn btn-secondary btn-sm" onclick="openManageTokenModal(${c.id})" title="Candidate Credentials Key">
-                  Key
-                </button>
-                <button class="btn btn-secondary btn-sm" onclick="openCandidateHistoryModal(${c.id})" title="Lifetime Records">
-                  History
-                </button>
+            <!-- Lead Action Bar with Clean Manage Dropdown -->
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding-top:0.55rem; border-top:1px solid var(--border-subtle); margin-top:0.5rem;">
+              <div style="display:flex; align-items:center; gap:0.35rem; font-size:10.5px;">
+                ${statusBadge}
+                ${failsafeActive ? failsafeBadge : ''}
               </div>
-              <button class="btn btn-danger-outline btn-sm" onclick="deleteCandidate(${c.id}, '${escapeHtml(c.name).replace(/'/g, "\\'")}')" title="Permanently delete candidate from database">
-                Delete
-              </button>
+              <div style="display:flex; align-items:center; gap:0.4rem;">
+                <button class="btn btn-primary btn-sm" onclick="openCreateTaskModal(${c.id})">
+                  + Assign Task
+                </button>
+                <div class="dropdown-wrap">
+                  <button class="btn btn-secondary btn-sm" onclick="toggleLeadDropdown('candMenu_${c.id}', event)">
+                    Manage &#9662;
+                  </button>
+                  <div id="candMenu_${c.id}" class="dropdown-menu">
+                    <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openGovernanceModal(${c.id})">
+                      <span>HR Governance Status</span>
+                    </button>
+                    <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openPromoteModal(${c.id}, '${escapeHtml(c.name).replace(/'/g, "\\'")}', '${c.role}')">
+                      <span>Promote / Demote Role</span>
+                    </button>
+                    <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openManageTokenModal(${c.id})">
+                      <span>Credentials / Token Key</span>
+                    </button>
+                    <button class="dropdown-item" onclick="closeAllLeadDropdowns(); openCandidateHistoryModal(${c.id})">
+                      <span>Lifetime History</span>
+                    </button>
+                    <div class="dropdown-divider"></div>
+                    <button class="dropdown-item danger" onclick="closeAllLeadDropdowns(); deleteCandidate(${c.id}, '${escapeHtml(c.name).replace(/'/g, "\\'")}')">
+                      <span>Delete Member</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         `;
@@ -2910,7 +3021,7 @@
         const kpiEl = document.getElementById('kpiActiveFailsafes');
         if (kpiEl) kpiEl.innerText = `${deployedCount} Deployed`;
         const tabCountEl = document.getElementById('tabCountFailsafe');
-        if (tabCountEl) tabCountEl.innerText = `${deployedCount} Active / ${cachedFailsafeModules.length} Ready`;
+        if (tabCountEl) tabCountEl.innerText = `${deployedCount}/${cachedFailsafeModules.length}`;
 
         renderFailsafeModules();
         await loadContingencyMatrix();
@@ -4702,7 +4813,7 @@
         const botVisits = data.bot_visits || [];
 
         const cntEl = document.getElementById('tabCountVisitors');
-        if (cntEl) cntEl.innerText = `${sum.human_hits ?? humanVisits.length} People · ${sum.total_leads || 0} Leads`;
+        if (cntEl) cntEl.innerText = `${sum.human_hits ?? humanVisits.length}`;
 
         const vEl = document.getElementById('visTotalVisits');
         const nEl = document.getElementById('visUniqueNetworks');
