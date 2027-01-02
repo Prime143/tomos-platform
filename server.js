@@ -23,6 +23,7 @@ const { getCompanyProfile } = require('./config/company');
 const { getProgramRoadmap } = require('./config/program');
 const { getPublicVideoCatalog } = require('./config/videos');
 const { syncYoutubeFeed, getLiveVideoCatalog } = require('./services/youtube-sync');
+const { recordCandidatePush, syncAllCandidatePushes } = require('./services/github-sync');
 const { createPublicDocumentsRouter } = require('./routes/documents');
 const { createVisitorsTracker } = require('./routes/visitors');
 const {
@@ -2615,6 +2616,7 @@ app.get('/api/admin/backup', requireAdmin, async (req, res) => {
         work_logs: await all('SELECT * FROM work_logs'),
         shadow_codebase: await all('SELECT * FROM shadow_codebase'),
         pipeline_telemetry: await all('SELECT * FROM pipeline_telemetry'),
+        candidate_pushes: await all('SELECT * FROM candidate_pushes ORDER BY id DESC'),
         public_documents: await all('SELECT id, title, category, version, file_name, file_size, sha256_hash, is_published, download_count, published_at FROM public_documents')
       };
       const jsonStr = JSON.stringify(snapshot, null, 2);
@@ -3306,7 +3308,9 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       prStatRows,
       activeTasks,
       workLogs,
-      workLogCounts
+      workLogCounts,
+      pushStatRows,
+      allCandidatePushRows
     ] = await Promise.all([
       all(`
         SELECT 
@@ -3384,6 +3388,21 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
       `),
       all(`
         SELECT candidate_id, COUNT(*) AS cnt FROM work_logs GROUP BY candidate_id
+      `),
+      all(`
+        SELECT
+          candidate_id,
+          COUNT(*) AS total_pushes,
+          SUM(CASE WHEN source_type = 'fork_sync' OR repo_full_name NOT LIKE 'Prime143/%' THEN 1 ELSE 0 END) AS fork_pushes
+        FROM candidate_pushes
+        WHERE candidate_id IS NOT NULL
+        GROUP BY candidate_id
+      `),
+      all(`
+        SELECT candidate_id, repo_full_name, branch, commit_sha, commit_message, commit_url, source_type, pushed_at
+        FROM candidate_pushes
+        WHERE candidate_id IS NOT NULL
+        ORDER BY pushed_at DESC, id DESC
       `)
     ]);
 
@@ -3430,6 +3449,22 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
     const workLogCountMap = {};
     workLogCounts.forEach(w => {
       workLogCountMap[w.candidate_id] = Number(w.cnt || 0);
+    });
+
+    const pushStatsMap = {};
+    pushStatRows.forEach(p => {
+      pushStatsMap[p.candidate_id] = {
+        total_pushes: Number(p.total_pushes || 0),
+        fork_pushes: Number(p.fork_pushes || 0),
+        latest_push: null
+      };
+    });
+    allCandidatePushRows.forEach(p => {
+      if (!pushStatsMap[p.candidate_id]) {
+        pushStatsMap[p.candidate_id] = { total_pushes: 0, fork_pushes: 0, latest_push: p };
+      } else if (!pushStatsMap[p.candidate_id].latest_push) {
+        pushStatsMap[p.candidate_id].latest_push = p;
+      }
     });
 
     const dailySummaries = await Promise.all(
@@ -3512,6 +3547,7 @@ app.get('/api/governance/cohort', requireAdmin, async (req, res) => {
         has_session_telemetry: total >= 60,
         work_checkpoints_count: checkpointsCount,
         pr_stats: prStats,
+        push_stats: pushStatsMap[c.id] || { total_pushes: 0, fork_pushes: 0, latest_push: null },
         daily_work: dailyWork,
         evaluation: {
           completion_pct: completionPct,
@@ -4012,6 +4048,113 @@ app.get('/api/governance/pipeline', requireAdmin, async (req, res) => {
 });
 
 /**
+ * GET /api/governance/pushes (Admin Only)
+ * Returns permanent Git push ledger across all candidates, forks, PRs, and upstream repos.
+ */
+app.get('/api/governance/pushes', requireAdmin, async (req, res) => {
+  try {
+    const candIdParam = req.query.candidate_id ? String(req.query.candidate_id).trim() : '';
+    const rawLimit = parseInt(req.query.limit, 10);
+    const limit = (!Number.isNaN(rawLimit) && rawLimit > 0) ? Math.min(500, rawLimit) : 200;
+
+    let pushes = [];
+    if (candIdParam === 'lead') {
+      pushes = await all(
+        `SELECT * FROM candidate_pushes WHERE candidate_id IS NULL ORDER BY pushed_at DESC, id DESC LIMIT ?`,
+        [limit]
+      );
+    } else if (candIdParam && !Number.isNaN(parseInt(candIdParam, 10))) {
+      pushes = await all(
+        `SELECT * FROM candidate_pushes WHERE candidate_id = ? ORDER BY pushed_at DESC, id DESC LIMIT ?`,
+        [parseInt(candIdParam, 10), limit]
+      );
+    } else {
+      pushes = await all(
+        `SELECT * FROM candidate_pushes ORDER BY pushed_at DESC, id DESC LIMIT ?`,
+        [limit]
+      );
+    }
+
+    const perCandCounts = await all(`
+      SELECT
+        cp.candidate_id,
+        COALESCE(c.name, cp.actor_name) AS contributor_name,
+        COALESCE(c.github_username, cp.github_username) AS github_username,
+        COUNT(*) AS push_count,
+        MAX(cp.pushed_at) AS last_pushed_at
+      FROM candidate_pushes cp
+      LEFT JOIN candidates c ON cp.candidate_id = c.id
+      GROUP BY cp.candidate_id, COALESCE(c.github_username, cp.github_username)
+      ORDER BY push_count DESC, last_pushed_at DESC
+    `);
+
+    if (process.env.GITHUB_SYNC_DISABLED !== '1' && process.env.NODE_ENV !== 'test') {
+      syncAllCandidatePushes({ force: false }).catch(() => { });
+    }
+
+    res.json({
+      total_pushes: pushes.length,
+      per_candidate_counts: perCandCounts,
+      pushes
+    });
+  } catch (err) {
+    console.error('[ERROR] [Governance::Pushes]', err.message);
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+/**
+ * POST /api/governance/pushes/sync (Admin Only)
+ * Immediately polls candidate forks & GitHub Atom commit feeds into permanent push ledger.
+ */
+app.post('/api/governance/pushes/sync', requireAdmin, async (req, res) => {
+  try {
+    const syncRes = await syncAllCandidatePushes({ force: true });
+    res.json({
+      ok: true,
+      ...syncRes
+    });
+  } catch (err) {
+    console.error('[ERROR] [Governance::PushesSync]', err.message);
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+/**
+ * GET /api/candidate/pushes (Candidate Auth)
+ * Returns the authenticated candidate's permanent Git push & commit history.
+ */
+app.get('/api/candidate/pushes', requireCandidate, async (req, res) => {
+  try {
+    const c = req.candidate;
+    const handle = String(c.github_username || '').trim();
+    const pushes = handle && handle !== 'PENDING_GITHUB_HANDLE'
+      ? await all(
+        `SELECT * FROM candidate_pushes
+         WHERE candidate_id = ? OR LOWER(github_username) = LOWER(?)
+         ORDER BY pushed_at DESC, id DESC
+         LIMIT 100`,
+        [c.id, handle]
+      )
+      : await all(
+        `SELECT * FROM candidate_pushes
+         WHERE candidate_id = ?
+         ORDER BY pushed_at DESC, id DESC
+         LIMIT 100`,
+        [c.id]
+      );
+
+    res.json({
+      total_pushes: pushes.length,
+      pushes
+    });
+  } catch (err) {
+    console.error('[ERROR] [Candidate::Pushes]', err.message);
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+/**
  * POST /api/candidate/voluntary-exit (Candidate Auth)
  * Formal DO-326A Voluntary Exit Protocol: honorable withdrawal producing a Neutral Log.
  */
@@ -4412,6 +4555,56 @@ app.post('/api/webhooks/github', async (req, res) => {
       );
     }
 
+    // Permanently track every push commit (and PR head push) in candidate_pushes
+    if (auditEventType === 'GITHUB_PUSH_INGESTED') {
+      const pushCommits = (Array.isArray(body.commits) && body.commits.length > 0)
+        ? body.commits
+        : (body.head_commit ? [body.head_commit] : (body.after && !/^0+$/.test(String(body.after)) ? [{ id: body.after, message: prTitle, url: prUrl }] : []));
+      const pusherHandle = body.pusher?.name || body.sender?.login || '';
+      for (const cm of pushCommits) {
+        const cmAuthorHandle = cm.author?.username || pusherHandle || '';
+        const cmChanged = [
+          ...(Array.isArray(cm.modified) ? cm.modified : []),
+          ...(Array.isArray(cm.added) ? cm.added : []),
+          ...(Array.isArray(cm.removed) ? cm.removed : [])
+        ];
+        const cmFiles = cmChanged.length > 0
+          ? `${String(cmChanged[0]).slice(0, 80)}${cmChanged.length > 1 ? ` (+${cmChanged.length - 1})` : ''}`
+          : targetPath;
+        await recordCandidatePush({
+          candidateId,
+          actorName: candidateName,
+          githubUsername: cmAuthorHandle,
+          repoFullName,
+          branch,
+          commitSha: cm.id || cm.sha || commitSha,
+          commitMessage: cm.message || prTitle,
+          commitUrl: cm.url || prUrl,
+          sourceType: 'webhook',
+          filesChanged: cmFiles,
+          pushedAt: cm.timestamp || null,
+          skipAudit: true
+        });
+      }
+    } else if (auditEventType === 'GITHUB_PR_INGESTED' && ['opened', 'synchronize', 'reopened', 'closed'].includes(body.action)) {
+      const prHeadRepo = body.pull_request?.head?.repo?.full_name || repoFullName;
+      const prAuthor = body.pull_request?.user?.login || body.sender?.login || '';
+      await recordCandidatePush({
+        candidateId,
+        actorName: candidateName,
+        githubUsername: prAuthor,
+        repoFullName: prHeadRepo,
+        branch,
+        commitSha,
+        commitMessage: prTitle,
+        commitUrl: body.pull_request?.html_url ? `${body.pull_request.html_url}/commits/${body.pull_request?.head?.sha || commitSha}` : prUrl,
+        sourceType: 'pr_sync',
+        filesChanged: targetPath,
+        pushedAt: body.pull_request?.updated_at || null,
+        skipAudit: true
+      });
+    }
+
     await logAudit(candidateId, auditEventType, {
       repo: repoFullName,
       actor: actorLabel,
@@ -4687,6 +4880,19 @@ const server = app.listen(PORT, async () => {
       syncYoutubeFeed().catch(() => { });
     }, 2 * 60 * 1000);
     if (ytTimer.unref) ytTimer.unref();
+  }
+
+  // Sync candidate GitHub forks & permanent push ledger on boot and every 2 minutes
+  if (process.env.GITHUB_SYNC_DISABLED !== '1' && process.env.NODE_ENV !== 'test') {
+    syncAllCandidatePushes({ force: true }).then((r) => {
+      if (r && r.synced) {
+        console.log(`[INFO] [GitHubSync] Permanent push tracker synced (${r.inserted_new} new across ${r.targets_checked} targets).`);
+      }
+    }).catch(() => { });
+    const ghPushTimer = setInterval(() => {
+      syncAllCandidatePushes({ force: false }).catch(() => { });
+    }, 2 * 60 * 1000);
+    if (ghPushTimer.unref) ghPushTimer.unref();
   }
 
   if (resolveStartupReady) resolveStartupReady();

@@ -246,6 +246,23 @@ const SCHEMA_TABLES = [
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
     FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE CASCADE
+  );`,
+  `CREATE TABLE IF NOT EXISTS candidate_pushes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER,
+    actor_name TEXT NOT NULL,
+    github_username TEXT,
+    repo_full_name TEXT NOT NULL,
+    branch TEXT NOT NULL DEFAULT 'main',
+    commit_sha TEXT NOT NULL,
+    commit_message TEXT,
+    commit_url TEXT,
+    source_type TEXT DEFAULT 'webhook',
+    files_changed TEXT,
+    pushed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(repo_full_name, branch, commit_sha),
+    FOREIGN KEY (candidate_id) REFERENCES candidates(id) ON DELETE SET NULL
   );`
 ];
 
@@ -321,7 +338,8 @@ const SCHEMA_DATA_FIXUPS = [
   "DELETE FROM pipeline_telemetry WHERE commit_sha = 'HEAD' AND pr_title = 'GitHub CI Telemetry Event';",
   "DELETE FROM pipeline_telemetry WHERE commit_sha LIKE 'ISS-%' AND id NOT IN (SELECT MAX(id) FROM pipeline_telemetry WHERE commit_sha LIKE 'ISS-%' GROUP BY commit_sha);",
   "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha LIKE 'ISS-%' AND ci_status != 'passed';",
-  "INSERT INTO task_evaluations (task_id, candidate_id, milestone_label, score, grade, rubric_breakdown, feedback, is_final, created_at) SELECT t.id, t.assigned_to, CASE WHEN t.status = 'completed' THEN 'Final Sign-Off' ELSE 'Milestone #1' END, t.score, COALESCE(t.grade, 'A'), t.rubric_breakdown, t.review_feedback, CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END, COALESCE(t.created_at, CURRENT_TIMESTAMP) FROM tasks t WHERE t.score IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_evaluations te WHERE te.task_id = t.id);"
+  "INSERT INTO task_evaluations (task_id, candidate_id, milestone_label, score, grade, rubric_breakdown, feedback, is_final, created_at) SELECT t.id, t.assigned_to, CASE WHEN t.status = 'completed' THEN 'Final Sign-Off' ELSE 'Milestone #1' END, t.score, COALESCE(t.grade, 'A'), t.rubric_breakdown, t.review_feedback, CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END, COALESCE(t.created_at, CURRENT_TIMESTAMP) FROM tasks t WHERE t.score IS NOT NULL AND NOT EXISTS (SELECT 1 FROM task_evaluations te WHERE te.task_id = t.id);",
+  "DELETE FROM notifications WHERE LOWER(title) LIKE '%work quota%' OR LOWER(message) LIKE '%deduction%' OR LOWER(message) LIKE '%-3 pts%';"
 ];
 
 const SCHEMA_INDEXES = [
@@ -348,7 +366,9 @@ const SCHEMA_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_work_logs_candidate_id ON work_logs(candidate_id);',
   'CREATE INDEX IF NOT EXISTS idx_work_logs_task_id ON work_logs(task_id);',
   'CREATE INDEX IF NOT EXISTS idx_task_evaluations_task_id ON task_evaluations(task_id);',
-  'CREATE INDEX IF NOT EXISTS idx_task_evaluations_candidate_id ON task_evaluations(candidate_id);'
+  'CREATE INDEX IF NOT EXISTS idx_task_evaluations_candidate_id ON task_evaluations(candidate_id);',
+  'CREATE INDEX IF NOT EXISTS idx_candidate_pushes_cand ON candidate_pushes(candidate_id, pushed_at DESC);',
+  'CREATE INDEX IF NOT EXISTS idx_candidate_pushes_pushed_at ON candidate_pushes(pushed_at DESC);'
 ];
 
 const MIRROR_TABLES_ORDER = [
@@ -367,6 +387,7 @@ const MIRROR_TABLES_ORDER = [
   'work_logs',
   'task_evaluations',
   'pipeline_telemetry',
+  'candidate_pushes',
   'youtube_videos'
 ];
 

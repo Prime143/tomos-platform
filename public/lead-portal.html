@@ -1240,7 +1240,10 @@
             cannot modify Kinematics code).
           </div>
         </div>
-        <div style="display:flex; gap:0.5rem; align-items:center;">
+        <div style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
+          <button class="btn btn-secondary btn-sm" id="btnSyncPushesNow" onclick="syncAllPushesNow()">
+            Sync All Fork Pushes
+          </button>
           <button class="btn btn-secondary btn-sm" onclick="triggerMockPipelineIngress()">
             Ingest Test PR Telemetry
           </button>
@@ -1276,6 +1279,43 @@
               <tr>
                 <td colspan="8" style="text-align:center; padding:2rem; color:var(--text-muted);">
                   Loading CI telemetry stream...
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Permanent Candidate Git Push Ledger (All Branches & Forks) -->
+      <div class="panel" style="margin-top:1.25rem;">
+        <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.75rem;">
+          <div>
+            <span class="panel-title">Permanent Candidate Push Ledger (All Branches &amp; Forks)</span>
+            <span id="pushLedgerCountBadge" class="badge badge-online" style="margin-left:8px; font-family:var(--font-mono);">0 Pushes</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            <label for="pushLedgerFilter" style="font-size:11px; color:var(--text-secondary);">Contributor:</label>
+            <select id="pushLedgerFilter" class="form-select" style="width:auto; min-width:190px; padding:4px 8px; font-size:11.5px;" onchange="renderPushesLedger()">
+              <option value="all">All Contributors</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:165px;">Contributor</th>
+                <th style="width:210px;">Repository &amp; Branch</th>
+                <th style="width:90px;">Commit</th>
+                <th>Commit Message</th>
+                <th style="width:105px;">Source</th>
+                <th style="width:170px; text-align:right;">Pushed (IST / UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="pushesLedgerTableBody">
+              <tr>
+                <td colspan="6" style="text-align:center; padding:2rem; color:var(--text-muted);">
+                  Loading permanent Git push ledger...
                 </td>
               </tr>
             </tbody>
@@ -2408,6 +2448,7 @@
     let cachedTickets = [];
     let cachedAuditTrail = [];
     let cachedWorkStream = [];
+    let cachedPushes = [];
     let activeFilter = 'all';
     let activeTaskFilter = 'all';
 
@@ -2744,6 +2785,8 @@
         const totalTasks = c.task_counts?.total_tasks || 0;
         const doneTasks = c.task_counts?.completed_count || 0;
         const prStats = c.pr_stats || { pr_total: 0, pr_passed: 0 };
+        const pushStats = c.push_stats || { total_pushes: 0, fork_pushes: 0, latest_push: null };
+        const latestPush = pushStats.latest_push;
         const latestPr = c.latest_pipeline;
 
         return `
@@ -2827,6 +2870,14 @@
                     </span>
                   </div>
                 ` : ''}
+                <div style="margin-top:5px; padding-top:4px; border-top:1px dashed var(--border-subtle); display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:10px;">
+                  <span style="color:var(--text-muted);">Permanent pushes: <strong style="color:var(--text-primary); font-family:var(--font-mono);">${pushStats.total_pushes}</strong></span>
+                  ${latestPush ? `
+                    <a href="${safeHref(latestPush.commit_url)}" target="_blank" rel="noopener noreferrer" style="font-family:var(--font-mono); color:var(--accent-blue); text-decoration:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:175px;" title="${escapeHtml(`${latestPush.repo_full_name} (${latestPush.branch}): ${latestPush.commit_message || ''}`)}">
+                      ${escapeHtml(latestPush.commit_sha)} · ${escapeHtml(latestPush.branch || 'main')}
+                    </a>
+                  ` : '<span style="color:var(--text-muted); font-style:italic;">No pushes recorded yet</span>'}
+                </div>
               </div>
 
               <!-- Concrete Work Evaluation (Completion, Accuracy & Session Focus) -->
@@ -2856,7 +2907,7 @@
                 </div>
                 <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-muted); font-family:var(--font-mono); margin-top:4px; padding-top:4px; border-top:1px dashed var(--border-subtle);">
                   <span>Today: ${((c.daily_work?.today_logged_seconds || 0) / 3600).toFixed(1)}h/2h</span>
-                  <span>PRs Pass: ${prStats.pr_passed}/${prStats.pr_total}</span>
+                  <span>PRs: ${prStats.pr_passed}/${prStats.pr_total} · Pushes: ${pushStats.total_pushes}</span>
                   <span>${(c.daily_work?.missed_days_count || 0) > 0 ? `<span style="color:var(--status-amber);">2h Warn: ${c.daily_work.missed_days_count}d</span>` : `Time: ${formatSeconds(c.total_active_seconds || 0)}`}</span>
                 </div>
               </div>
@@ -3266,7 +3317,14 @@
     // ========================================================================
     async function loadPipeline() {
       try {
-        const data = await apiFetch('/api/governance/pipeline');
+        const [data, pushesData] = await Promise.all([
+          apiFetch('/api/governance/pipeline'),
+          apiFetch('/api/governance/pushes?limit=250').catch(() => ({ pushes: [], per_candidate_counts: [] }))
+        ]);
+        cachedPushes = pushesData.pushes || [];
+        populatePushLedgerFilter(pushesData.per_candidate_counts || []);
+        renderPushesLedger();
+
         const list = data.pipeline || [];
         const pgEl = document.getElementById('kpiPathGuardRate');
         if (pgEl) {
@@ -3335,6 +3393,92 @@
         }).join('');
       } catch (err) {
         console.error('Failed to load pipeline telemetry:', err);
+      }
+    }
+
+    function populatePushLedgerFilter(perCandCounts = []) {
+      const sel = document.getElementById('pushLedgerFilter');
+      if (!sel) return;
+      const prevVal = sel.value || 'all';
+      const opts = ['<option value="all">All Contributors</option>'];
+      if (Array.isArray(cachedCandidates) && cachedCandidates.length > 0) {
+        for (const c of cachedCandidates) {
+          const handleTxt = c.github_username && c.github_username !== 'PENDING_GITHUB_HANDLE' ? ` (@${c.github_username})` : '';
+          const cnt = perCandCounts.find(x => x.candidate_id === c.id)?.push_count || 0;
+          opts.push(`<option value="${c.id}">${escapeHtml(c.name)}${escapeHtml(handleTxt)} · ${cnt}</option>`);
+        }
+      }
+      const leadCnt = perCandCounts.find(x => !x.candidate_id && String(x.github_username || '').toLowerCase() === 'prime143')?.push_count || 0;
+      opts.push(`<option value="lead">Vijay Bhagwat Ukande (@Prime143) · ${leadCnt}</option>`);
+      sel.innerHTML = opts.join('');
+      if (Array.from(sel.options).some(o => o.value === prevVal)) sel.value = prevVal;
+    }
+
+    function renderPushesLedger() {
+      const tbody = document.getElementById('pushesLedgerTableBody');
+      const badge = document.getElementById('pushLedgerCountBadge');
+      const filterVal = document.getElementById('pushLedgerFilter')?.value || 'all';
+      if (!tbody) return;
+
+      let rows = cachedPushes || [];
+      if (filterVal === 'lead') {
+        rows = rows.filter(r => !r.candidate_id);
+      } else if (filterVal !== 'all') {
+        const cid = parseInt(filterVal, 10);
+        rows = rows.filter(r => r.candidate_id === cid);
+      }
+
+      if (badge) badge.innerText = `${rows.length} Push${rows.length === 1 ? '' : 'es'}`;
+
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:2rem; color:var(--text-muted);">No pushes recorded for this filter yet.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = rows.map(p => {
+        const src = String(p.source_type || 'webhook');
+        const srcLabel = src === 'fork_sync' ? 'Fork Sync' : (src === 'pr_sync' ? 'PR Sync' : 'Webhook');
+        const srcClass = src === 'fork_sync' ? 'badge-high' : 'badge-online';
+        return `
+          <tr>
+            <td>
+              <div style="font-weight:600; font-size:12px; color:var(--text-primary);">${escapeHtml(p.actor_name || 'Contributor')}</div>
+              ${p.github_username ? `<div style="font-family:var(--font-mono); font-size:10px; color:var(--text-muted);">@${escapeHtml(p.github_username)}</div>` : ''}
+            </td>
+            <td>
+              <div style="font-family:var(--font-mono); font-size:11px; color:var(--text-primary);">${escapeHtml(p.repo_full_name)}</div>
+              <div style="font-family:var(--font-mono); font-size:10px; color:var(--accent-blue); margin-top:2px;">${escapeHtml(p.branch || 'main')}</div>
+            </td>
+            <td>
+              <a href="${safeHref(p.commit_url)}" target="_blank" rel="noopener noreferrer" class="telemetry-tag" style="color:var(--accent-blue); text-decoration:none;">
+                ${escapeHtml(p.commit_sha)}
+              </a>
+            </td>
+            <td>
+              <div style="font-size:12px; color:var(--text-primary);">${escapeHtml(p.commit_message || 'Git commit')}</div>
+              ${p.files_changed ? `<div style="font-family:var(--font-mono); font-size:10px; color:var(--text-muted); margin-top:2px;">${escapeHtml(p.files_changed)}</div>` : ''}
+            </td>
+            <td><span class="badge ${srcClass}" style="font-size:9.5px;">${srcLabel}</span></td>
+            <td style="text-align:right; font-family:var(--font-mono); font-size:11px; color:var(--text-muted); white-space:nowrap;">
+              ${formatTimestampDual(p.pushed_at)}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function syncAllPushesNow() {
+      const btn = document.getElementById('btnSyncPushesNow');
+      const orig = btn ? btn.innerText : 'Sync All Fork Pushes';
+      if (btn) { btn.disabled = true; btn.innerText = 'Syncing Forks...'; }
+      try {
+        const res = await apiFetch('/api/governance/pushes/sync', { method: 'POST' });
+        await Promise.all([loadPipeline(), loadCandidates()]);
+        alert(`GitHub permanent push sync complete (${res.inserted_new || 0} new commits captured across ${res.targets_checked || 0} branches).`);
+      } catch (err) {
+        alert('Push sync failed: ' + err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerText = orig; }
       }
     }
 

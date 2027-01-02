@@ -468,6 +468,7 @@ async function runTestSuite() {
           TURSO_BACKUP_DATABASE_URL: '',
           TURSO_BACKUP_AUTH_TOKEN: '',
           YOUTUBE_SYNC_DISABLED: '1',
+          GITHUB_SYNC_DISABLED: '1',
           ADMIN_API_KEY: 'tomos_probe_admin_key_2027'
         },
         stdio: 'pipe'
@@ -873,6 +874,78 @@ async function runTestSuite() {
           });
           assert.strictEqual(lockedDelRes.status, 403);
 
+          // 7. Verify Permanent Candidate Push Tracking (Webhook + Fork Atom Sync + APIs)
+          const candPushHook = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'push' },
+            body: JSON.stringify({
+              ref: 'refs/heads/feat/dockerfile-gateway',
+              after: '9911aa22bb33cc44',
+              pusher: { name: 'Kaif2470' },
+              repository: { full_name: 'Kaif2470/cyberforge-swarm-sec', html_url: 'https://github.com/Kaif2470/cyberforge-swarm-sec' },
+              commits: [
+                { id: '9911aa1111111111', message: 'chore: prepare distroless base', url: 'https://github.com/Kaif2470/cyberforge-swarm-sec/commit/9911aa1111111111', author: { username: 'Kaif2470' }, modified: ['infra/docker/Dockerfile.gateway'] },
+                { id: '9911aa22bb33cc44', message: 'fix(docker): update OCI source label', url: 'https://github.com/Kaif2470/cyberforge-swarm-sec/commit/9911aa22bb33cc44', author: { username: 'Kaif2470' }, modified: ['infra/docker/Dockerfile.gateway'] }
+              ]
+            })
+          });
+          assert.strictEqual(candPushHook.status, 202);
+
+          const { parseCommitAtomFeed, recordCandidatePush } = require('./services/github-sync');
+          const sampleForkAtom = [
+            '<feed xmlns="http://www.w3.org/2005/Atom">',
+            '  <entry>',
+            '    <id>tag:github.com,2008:Grit::Commit/8fb3a3697909f9a2e484e3b1e7c7699c9a1850ee</id>',
+            '    <link type="text/html" rel="alternate" href="https://github.com/Kaif2470/cyberforge-swarm-sec/commit/8fb3a3697909f9a2e484e3b1e7c7699c9a1850ee"/>',
+            '    <title>fix(docker): update OCI source label to tomos-swarm-sec</title>',
+            '    <updated>2027-01-02T12:43:29Z</updated>',
+            '    <author><name>Kaif2470</name><uri>https://github.com/Kaif2470</uri></author>',
+            '  </entry>',
+            '</feed>'
+          ].join('\\n');
+          const parsedForkEntries = parseCommitAtomFeed(sampleForkAtom, {
+            repoFullName: 'Kaif2470/cyberforge-swarm-sec',
+            branch: 'feat/dockerfile-gateway'
+          });
+          assert.strictEqual(parsedForkEntries.length, 1);
+          assert.strictEqual(parsedForkEntries[0].commit_sha, '8fb3a36');
+          await recordCandidatePush({
+            candidateId: kaif.id,
+            actorName: 'Kaif Pathan',
+            githubUsername: 'Kaif2470',
+            repoFullName: parsedForkEntries[0].repo_full_name,
+            branch: parsedForkEntries[0].branch,
+            commitSha: parsedForkEntries[0].commit_sha,
+            commitMessage: parsedForkEntries[0].commit_message,
+            commitUrl: parsedForkEntries[0].commit_url,
+            sourceType: 'fork_sync',
+            pushedAt: parsedForkEntries[0].pushed_at
+          });
+
+          const pushesAdminRes = await fetch(base + '/api/governance/pushes?candidate_id=' + kaif.id, {
+            headers: { 'x-admin-key': process.env.ADMIN_API_KEY }
+          });
+          assert.strictEqual(pushesAdminRes.status, 200);
+          const pushesAdminJson = await pushesAdminRes.json();
+          assert(pushesAdminJson.pushes.some((p) => p.commit_sha === '8fb3a36'));
+          assert(pushesAdminJson.pushes.some((p) => p.commit_sha === '9911aa1'));
+          assert(pushesAdminJson.pushes.some((p) => p.commit_sha === '9911aa2'));
+
+          const pushesCandRes = await fetch(base + '/api/candidate/pushes', {
+            headers: { 'Authorization': 'Bearer ' + kaif.access_token }
+          });
+          assert.strictEqual(pushesCandRes.status, 200);
+          const pushesCandJson = await pushesCandRes.json();
+          assert(pushesCandJson.total_pushes >= 3);
+
+          const cohortAfterPushRes = await fetch(base + '/api/governance/cohort', {
+            headers: { 'x-admin-key': process.env.ADMIN_API_KEY }
+          });
+          assert.strictEqual(cohortAfterPushRes.status, 200);
+          const cohortAfterPushJson = await cohortAfterPushRes.json();
+          const kaifPushCard = cohortAfterPushJson.candidates.find((c) => c.id === kaif.id);
+          assert(kaifPushCard && kaifPushCard.push_stats && kaifPushCard.push_stats.total_pushes >= 3 && kaifPushCard.push_stats.latest_push);
+
           // 5. Verify YouTube RSS Atom Auto-Sync & DB Persistence (/api/public/videos)
           const { parseYoutubeAtomFeed, persistSyncedVideos } = require('./services/youtube-sync');
           const sampleAtomXml = [
@@ -940,6 +1013,7 @@ async function runTestSuite() {
           TURSO_BACKUP_DATABASE_URL: '',
           TURSO_BACKUP_AUTH_TOKEN: '',
           YOUTUBE_SYNC_DISABLED: '1',
+          GITHUB_SYNC_DISABLED: '1',
           ADMIN_API_KEY: 'tomos_probe_admin_key_2027'
         },
         stdio: 'pipe'
