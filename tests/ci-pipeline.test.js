@@ -677,6 +677,31 @@ async function runTestSuite() {
           assert.strictEqual(pr9Rows[0].ci_status, 'passed');
           assert(pr9Rows[0].pr_title.includes('feat(docker)'));
 
+          // Verify Issue #5 upserts cleanly to passed/passed and empty webhook never inserts dummy pending HEAD row
+          const iss5Close = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'issues' },
+            body: JSON.stringify({
+              action: 'closed',
+              repository: { full_name: 'Prime143/tomos-swarm-sec' },
+              sender: { login: 'Prime143' },
+              issue: { number: 5, title: '[Sprint 1] Ed25519Verifier', state: 'closed' }
+            })
+          });
+          assert.strictEqual(iss5Close.status, 202);
+          const iss5Rows = await db.all("SELECT * FROM pipeline_telemetry WHERE commit_sha = 'ISS-5'");
+          assert.strictEqual(iss5Rows.length, 1);
+          assert.strictEqual(iss5Rows[0].ci_status, 'passed');
+
+          const emptyHookRes = await fetch(base + '/api/webhooks/github', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-github-event': 'status' },
+            body: JSON.stringify({ sender: { login: 'Prime143' } })
+          });
+          assert.strictEqual(emptyHookRes.status, 202);
+          const dummyRows = await db.all("SELECT * FROM pipeline_telemetry WHERE pr_title = 'GitHub CI Telemetry Event'");
+          assert.strictEqual(dummyRows.length, 0);
+
           // 5. Verify YouTube RSS Atom Auto-Sync & DB Persistence (/api/public/videos)
           const { parseYoutubeAtomFeed, persistSyncedVideos } = require('./services/youtube-sync');
           const sampleAtomXml = [

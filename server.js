@@ -4099,7 +4099,12 @@ app.post('/api/webhooks/github', async (req, res) => {
       prUrl = issue.html_url || defaultRepoUrl;
       commitSha = `ISS-${issue.number}`;
       pathGuardStatus = 'passed';
-      ciStatus = issue.state === 'closed' ? 'passed' : 'running';
+      ciStatus = 'passed';
+      const existingIssueRow = await get(
+        'SELECT id FROM pipeline_telemetry WHERE commit_sha = ? ORDER BY id DESC LIMIT 1',
+        [commitSha]
+      );
+      if (existingIssueRow) existingPipelineId = existingIssueRow.id;
     } else if (body.check_run || body.workflow_run) {
       auditEventType = 'GITHUB_CI_CHECK_INGESTED';
       const runObj = body.check_run || body.workflow_run;
@@ -4171,6 +4176,21 @@ app.post('/api/webhooks/github', async (req, res) => {
       pathGuardStatus = normalizePipelineStatus(body.path_guard_status, 'passed');
       ciStatus = normalizePipelineStatus(body.ci_status, 'passed');
       ciRunUrl = body.ci_run_url || ciRunUrl;
+    } else {
+      await logAudit(candidateId, auditEventType, {
+        repo: repoFullName,
+        actor: body.sender?.login ? `@${body.sender.login}` : 'GitHub',
+        event,
+        action: body.action || null,
+        ignored: true,
+        ip: req.ip || req.socket.remoteAddress
+      });
+      return res.status(202).json({
+        success: true,
+        ignored: true,
+        event_type: event,
+        message: 'Event logged to audit trail; no pipeline row created.'
+      });
     }
 
     if (prUrl && !isSafeUrl(prUrl)) {

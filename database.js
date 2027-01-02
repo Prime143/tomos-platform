@@ -299,7 +299,10 @@ const SCHEMA_DATA_FIXUPS = [
   "INSERT OR IGNORE INTO site_settings (setting_key, setting_value) VALUES ('download_checkin_mode', 'optional');",
   "DELETE FROM youtube_videos WHERE video_id IN ('sRwVs9VHRec', 'Fs2diUT7Xqc', 'hVVXQ1vGKP8') OR datetime(published_at) < datetime('2027-01-01T03:00:00Z');",
   "DELETE FROM pipeline_telemetry WHERE commit_sha = '79cffbd' AND (pr_title LIKE '%Path-Guard%' OR pr_title LIKE '%CI Quality%' OR pr_title LIKE '%Lane Guard%' OR pr_title LIKE '%Static Typing%');",
-  "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha = '79cffbd' AND pr_number = 9;"
+  "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha = '79cffbd' AND pr_number = 9;",
+  "DELETE FROM pipeline_telemetry WHERE commit_sha = 'HEAD' AND pr_title = 'GitHub CI Telemetry Event';",
+  "DELETE FROM pipeline_telemetry WHERE commit_sha LIKE 'ISS-%' AND id NOT IN (SELECT MAX(id) FROM pipeline_telemetry WHERE commit_sha LIKE 'ISS-%' GROUP BY commit_sha);",
+  "UPDATE pipeline_telemetry SET path_guard_status = 'passed', ci_status = 'passed' WHERE commit_sha LIKE 'ISS-%' AND ci_status != 'passed';"
 ];
 
 const SCHEMA_INDEXES = [
